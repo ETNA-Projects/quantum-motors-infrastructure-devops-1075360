@@ -1,0 +1,13 @@
+---
+# Variables globales non sensibles
+
+# Kubernetes
+k8s_version: "1.29"
+pod_network_cidr: "10.244.0.0/16"
+
+# GitLab
+gitlab_external_url: "http://172.16.248.240"
+gitlab_registry_external_url: "http://172.16.248.240:5050"
+
+# SonarQube
+sonarqube_node_port: 30900

@@ -1,0 +1,83 @@
+---
+- name: Créer le répertoire keyrings
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+
+- name: Ajouter la clé GPG Docker
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/debian/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: '0644'
+    force: false
+
+- name: Récupérer l'architecture du système
+  ansible.builtin.command: dpkg --print-architecture
+  register: dpkg_arch
+  changed_when: false
+
+- name: Ajouter le dépôt Docker
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/debian
+      {{ ansible_distribution_release }} stable
+    filename: docker
+    state: present
+
+- name: Installer containerd.io
+  ansible.builtin.apt:
+    name: containerd.io
+    state: present
+    update_cache: true
+
+- name: Générer la configuration containerd par défaut
+  ansible.builtin.shell: containerd config default
+  register: containerd_default_config
+  changed_when: false
+
+- name: Écrire la configuration containerd (SystemdCgroup activé)
+  ansible.builtin.copy:
+    content: "{{ containerd_default_config.stdout | regex_replace('SystemdCgroup = false', 'SystemdCgroup = true') }}"
+    dest: '{{ containerd_config_path }}'
+    mode: '0644'
+  notify: Redémarrer containerd
+
+- name: Configurer le chemin des registres containerd (containerd v2/v3)
+  ansible.builtin.replace:
+    path: '{{ containerd_config_path }}'
+    regexp: "(\\[plugins\\.'io\\.containerd\\.cri\\.v1\\.images'\\.registry\\]\\n\\s*)config_path\\s*=\\s*['\\\"][^'\\\"]*['\\\"]"
+    replace: "\\1config_path = '{{ containerd_registry_config_path }}'"
+  notify: Redémarrer containerd
+
+- name: Configurer le chemin des registres containerd (containerd v1)
+  ansible.builtin.replace:
+    path: '{{ containerd_config_path }}'
+    regexp: "(\\[plugins\\.\"io\\.containerd\\.grpc\\.v1\\.cri\"\\.registry\\]\\n\\s*)config_path\\s*=\\s*['\\\"][^'\\\"]*['\\\"]"
+    replace: "\\1config_path = \"{{ containerd_registry_config_path }}\""
+  notify: Redémarrer containerd
+
+- name: Créer le répertoire de configuration des registres containerd
+  ansible.builtin.file:
+    path: '{{ containerd_registry_config_path }}/{{ gitlab_registry_host }}'
+    state: directory
+    mode: '0755'
+
+- name: Configurer le registre GitLab HTTP pour containerd
+  ansible.builtin.copy:
+    dest: '{{ containerd_registry_config_path }}/{{ gitlab_registry_host }}/hosts.toml'
+    mode: '0644'
+    content: |
+      server = "http://{{ gitlab_registry_host }}"
+
+      [host."http://{{ gitlab_registry_host }}"]
+        capabilities = ["pull", "resolve", "push"]
+        skip_verify = true
+  notify: Redémarrer containerd
+
+- name: Activer et démarrer containerd
+  ansible.builtin.systemd:
+    name: containerd
+    enabled: true
+    state: started

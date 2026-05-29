@@ -1,0 +1,22 @@
+[k8s_master]
+{% for host in groups['k8s_master'] %}
+{{ host }} ansible_host={{ hostvars[host].ansible_host }}
+{% endfor %}
+
+[k8s_workers]
+{% for host in groups['k8s_workers'] %}
+{{ host }} ansible_host={{ hostvars[host].ansible_host }}
+{% endfor %}
+
+[k8s_cluster:children]
+k8s_master
+k8s_workers
+
+[gitlab]
+{% for host in groups['gitlab'] %}
+{{ host }} ansible_host={{ hostvars[host].ansible_host }}
+{% endfor %}
+
+[all:vars]
+ansible_user={{ common_ssh_user }}
+ansible_python_interpreter=/usr/bin/python3

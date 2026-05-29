@@ -1,0 +1,17 @@
+---
+# Variables par défaut du rôle dns (dnsmasq sur VM4)
+
+# Domaine interne servi en wildcard
+quantum_domain: quantum.local
+
+# IP cible vers laquelle pointe *.quantum.local (Traefik / NodePort sur VM1)
+quantum_ingress_ip: 172.16.248.235
+
+# IP sur laquelle dnsmasq écoute (interface externe de VM4)
+# On évite 127.0.0.1 pour ne pas entrer en conflit avec systemd-resolved.
+dns_listen_address: 172.16.248.240
+
+# Forwarders externes pour tout ce qui n'est pas *.quantum.local
+dns_upstream_servers:
+  - 8.8.8.8
+  - 1.1.1.1

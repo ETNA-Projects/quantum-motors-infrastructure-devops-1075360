@@ -1,0 +1,325 @@
+---
+# Dashboards Grafana fournis pretes-a-l-emploi.
+# Chaque ConfigMap est monte dans /var/lib/grafana/dashboards/* via grafana.yml.
+
+# ---------------------------------------------------------------
+# Dashboard 1 : Cluster Nodes Resources (publique technique)
+# ---------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-nodes
+  namespace: observability
+  labels:
+    grafana_dashboard: '1'
+data:
+  nodes.json: |
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "type": "stat",
+          "title": "Nodes Ready",
+          "id": 1,
+          "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red"}, {"color": "green", "value": 1}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_node_status_condition{condition=\"Ready\",status=\"true\"})", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Pods Running",
+          "id": 2,
+          "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_pod_status_phase{phase=\"Running\"})", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Cluster CPU Usage (%)",
+          "id": 3,
+          "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "orange", "value": 70}, {"color": "red", "value": 90}]}, "unit": "percent", "min": 0, "max": 100}},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"},
+          "targets": [{"refId": "A", "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])))", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Cluster Memory Usage (%)",
+          "id": 4,
+          "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "orange", "value": 70}, {"color": "red", "value": 90}]}, "unit": "percent", "min": 0, "max": 100}},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"},
+          "targets": [{"refId": "A", "expr": "100 * (1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes))", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "timeseries",
+          "title": "CPU usage par node",
+          "id": 5,
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+          "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 10}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "100 * (1 - avg by(instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])))", "legendFormat": "{{instance}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Memory usage par node",
+          "id": 6,
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+          "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 10}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)", "legendFormat": "{{instance}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Disk usage / par mountpoint",
+          "id": 7,
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 10}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "100 - ((node_filesystem_avail_bytes{mountpoint=\"/\",fstype!=\"tmpfs\"} * 100) / node_filesystem_size_bytes{mountpoint=\"/\",fstype!=\"tmpfs\"})", "legendFormat": "{{instance}} {{mountpoint}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Network I/O par node",
+          "id": 8,
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "fieldConfig": {"defaults": {"unit": "Bps", "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 5}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [
+            {"refId": "A", "expr": "sum by(instance) (rate(node_network_receive_bytes_total{device!~\"lo|veth.*|cni.*|docker.*|flannel.*\"}[5m]))", "legendFormat": "{{instance}} RX", "datasource": {"type": "prometheus", "uid": "prometheus"}},
+            {"refId": "B", "expr": "sum by(instance) (rate(node_network_transmit_bytes_total{device!~\"lo|veth.*|cni.*|docker.*|flannel.*\"}[5m]))", "legendFormat": "{{instance}} TX", "datasource": {"type": "prometheus", "uid": "prometheus"}}
+          ],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        }
+      ],
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "tags": ["quantum-motors", "nodes", "infra"],
+      "templating": {"list": []},
+      "time": {"from": "now-1h", "to": "now"},
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Cluster Nodes Resources",
+      "uid": "qm-nodes",
+      "version": 1
+    }
+---
+# ---------------------------------------------------------------
+# Dashboard 2 : Applications & Cluster Health
+# ---------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-apps
+  namespace: observability
+  labels:
+    grafana_dashboard: '1'
+data:
+  apps.json: |
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "type": "stat",
+          "title": "Pods Pending",
+          "id": 1,
+          "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "orange", "value": 1}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_pod_status_phase{phase=\"Pending\"})", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Pods Failed",
+          "id": 2,
+          "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "red", "value": 1}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_pod_status_phase{phase=\"Failed\"})", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Restart count (1h)",
+          "id": 3,
+          "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(increase(kube_pod_container_status_restarts_total[1h]))", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Deployments OK",
+          "id": 4,
+          "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_deployment_status_replicas_available == kube_deployment_spec_replicas)", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Deployments KO",
+          "id": 5,
+          "gridPos": {"h": 4, "w": 4, "x": 16, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "red", "value": 1}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "sum(kube_deployment_status_replicas_available != kube_deployment_spec_replicas)", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "stat",
+          "title": "Nodes Total",
+          "id": 6,
+          "gridPos": {"h": 4, "w": 4, "x": 20, "y": 0},
+          "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}]}, "unit": "short"}},
+          "options": {"reduceOptions": {"calcs": ["last"]}, "colorMode": "background", "textMode": "auto"},
+          "targets": [{"refId": "A", "expr": "count(kube_node_info)", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "table",
+          "title": "Etat des Deployments par namespace",
+          "id": 7,
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 4},
+          "fieldConfig": {"defaults": {"custom": {"align": "auto", "displayMode": "auto"}}},
+          "options": {"showHeader": true},
+          "targets": [{"refId": "A", "expr": "kube_deployment_status_replicas_available", "legendFormat": "{{namespace}}/{{deployment}}", "format": "table", "instant": true, "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "transformations": [
+            {"id": "organize", "options": {"excludeByName": {"Time": true, "__name__": true, "instance": true, "job": true, "endpoint": true, "service": true, "container": true, "pod": true}, "renameByName": {"Value": "Replicas Available", "namespace": "Namespace", "deployment": "Deployment"}}}
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Top 5 pods CPU (Quantum Motors prod+preprod)",
+          "id": 8,
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+          "fieldConfig": {"defaults": {"unit": "short", "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 10}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "topk(5, sum by(pod, namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"prod|preprod\",container!=\"\",container!=\"POD\"}[5m])))", "legendFormat": "{{namespace}}/{{pod}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Top 5 pods Memory (Quantum Motors prod+preprod)",
+          "id": 9,
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+          "fieldConfig": {"defaults": {"unit": "bytes", "custom": {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 10}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "topk(5, sum by(pod, namespace) (container_memory_working_set_bytes{namespace=~\"prod|preprod\",container!=\"\",container!=\"POD\"}))", "legendFormat": "{{namespace}}/{{pod}}", "datasource": {"type": "prometheus", "uid": "prometheus"}}],
+          "datasource": {"type": "prometheus", "uid": "prometheus"}
+        }
+      ],
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "tags": ["quantum-motors", "apps", "k8s"],
+      "templating": {"list": []},
+      "time": {"from": "now-1h", "to": "now"},
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Applications & Cluster Health",
+      "uid": "qm-apps",
+      "version": 1
+    }
+---
+# ---------------------------------------------------------------
+# Dashboard 3 : Application Logs (Loki)
+# ---------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-logs
+  namespace: observability
+  labels:
+    grafana_dashboard: '1'
+data:
+  logs.json: |
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Volume de logs par namespace",
+          "id": 1,
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 0},
+          "fieldConfig": {"defaults": {"unit": "logs/s", "custom": {"drawStyle": "bars", "lineWidth": 1, "fillOpacity": 60}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "table", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "sum by(namespace_name) (rate({job=\"fluent-bit\"}[1m]))", "legendFormat": "{{namespace_name}}", "datasource": {"type": "loki", "uid": "loki"}}],
+          "datasource": {"type": "loki", "uid": "loki"}
+        },
+        {
+          "type": "logs",
+          "title": "Logs backend (prod)",
+          "id": 2,
+          "gridPos": {"h": 10, "w": 12, "x": 0, "y": 8},
+          "options": {"showTime": true, "showLabels": false, "showCommonLabels": false, "wrapLogMessage": true, "prettifyLogMessage": false, "enableLogDetails": true, "dedupStrategy": "none", "sortOrder": "Descending"},
+          "targets": [{"refId": "A", "expr": "{namespace_name=\"prod\", container_name=~\"backend.*\"}", "datasource": {"type": "loki", "uid": "loki"}}],
+          "datasource": {"type": "loki", "uid": "loki"}
+        },
+        {
+          "type": "logs",
+          "title": "Logs frontend (prod)",
+          "id": 3,
+          "gridPos": {"h": 10, "w": 12, "x": 12, "y": 8},
+          "options": {"showTime": true, "showLabels": false, "showCommonLabels": false, "wrapLogMessage": true, "prettifyLogMessage": false, "enableLogDetails": true, "dedupStrategy": "none", "sortOrder": "Descending"},
+          "targets": [{"refId": "A", "expr": "{namespace_name=\"prod\", container_name=~\"frontend.*\"}", "datasource": {"type": "loki", "uid": "loki"}}],
+          "datasource": {"type": "loki", "uid": "loki"}
+        },
+        {
+          "type": "logs",
+          "title": "Logs preprod (tous services)",
+          "id": 4,
+          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 18},
+          "options": {"showTime": true, "showLabels": true, "showCommonLabels": false, "wrapLogMessage": true, "prettifyLogMessage": false, "enableLogDetails": true, "dedupStrategy": "none", "sortOrder": "Descending"},
+          "targets": [{"refId": "A", "expr": "{namespace_name=\"preprod\"}", "datasource": {"type": "loki", "uid": "loki"}}],
+          "datasource": {"type": "loki", "uid": "loki"}
+        },
+        {
+          "type": "timeseries",
+          "title": "Erreurs detectees (prod) - patterns ERROR/error/Exception",
+          "id": 5,
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 28},
+          "fieldConfig": {"defaults": {"unit": "logs/s", "custom": {"drawStyle": "bars", "lineWidth": 1, "fillOpacity": 80}, "color": {"mode": "fixed", "fixedColor": "red"}}},
+          "options": {"legend": {"showLegend": true, "displayMode": "list", "placement": "bottom"}},
+          "targets": [{"refId": "A", "expr": "sum by(container_name) (rate({namespace_name=\"prod\"} |~ \"(?i)error|exception|fatal\" [1m]))", "legendFormat": "{{container_name}}", "datasource": {"type": "loki", "uid": "loki"}}],
+          "datasource": {"type": "loki", "uid": "loki"}
+        }
+      ],
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "tags": ["quantum-motors", "logs", "loki"],
+      "templating": {"list": []},
+      "time": {"from": "now-1h", "to": "now"},
+      "timepicker": {},
+      "timezone": "browser",
+      "title": "Application Logs",
+      "uid": "qm-logs",
+      "version": 1
+    }

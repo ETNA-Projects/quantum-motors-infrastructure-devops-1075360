@@ -1,0 +1,17 @@
+---
+k8s_version: '1.29'
+k8s_apt_keyring_path: '/etc/apt/keyrings/kubernetes.asc'
+k8s_apt_repo: 'https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/'
+
+containerd_config_path: '/etc/containerd/config.toml'
+containerd_registry_config_path: '/etc/containerd/certs.d'
+gitlab_registry_host: '172.16.248.240:5050'
+
+flannel_version: 'v0.25.6'
+flannel_manifest_url: 'https://github.com/flannel-io/flannel/releases/download/{{ flannel_version }}/kube-flannel.yml'
+pod_network_cidr: '10.244.0.0/16'
+
+k8s_join_command_path: '/tmp/k8s_join_command.sh'
+
+kubeconfig_user: '{{ ansible_user }}'
+kubeconfig_home: '/home/{{ ansible_user }}'

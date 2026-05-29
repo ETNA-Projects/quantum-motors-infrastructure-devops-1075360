@@ -1,0 +1,86 @@
+---
+- name: Créer le répertoire de base pour les Helm Charts
+  ansible.builtin.file:
+    path: '{{ sonarqube_chart_base_path }}'
+    state: directory
+    mode: '0755'
+
+- name: Vérifier si le chart existe déjà
+  ansible.builtin.stat:
+    path: '{{ sonarqube_chart_path }}/Chart.yaml'
+  register: chart_exists
+
+- name: Initialiser le chart avec helm create
+  ansible.builtin.command: helm create sonarqube
+  args:
+    chdir: '{{ sonarqube_chart_base_path }}'
+  when: not chart_exists.stat.exists
+
+- name: Lister les templates générés par défaut
+  ansible.builtin.find:
+    paths: '{{ sonarqube_chart_path }}/templates'
+    patterns: '*.yaml,*.txt'
+    excludes: '_helpers.tpl'
+  register: default_templates
+  when: not chart_exists.stat.exists
+
+- name: Supprimer tous les templates par défaut (sauf _helpers.tpl)
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: '{{ default_templates.files }}'
+  when: not chart_exists.stat.exists
+
+- name: Installer le template Deployment SonarQube
+  ansible.builtin.copy:
+    src: chart/deployment.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/deployment.yaml'
+    mode: '0644'
+
+- name: Installer le template Service SonarQube
+  ansible.builtin.copy:
+    src: chart/service.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/service.yaml'
+    mode: '0644'
+
+- name: Installer le template Deployment PostgreSQL
+  ansible.builtin.copy:
+    src: chart/postgresql-deployment.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/postgresql-deployment.yaml'
+    mode: '0644'
+
+- name: Installer le template Service PostgreSQL
+  ansible.builtin.copy:
+    src: chart/postgresql-service.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/postgresql-service.yaml'
+    mode: '0644'
+
+- name: Installer le template PV PostgreSQL
+  ansible.builtin.copy:
+    src: chart/postgresql-pv.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/postgresql-pv.yaml'
+    mode: '0644'
+
+- name: Installer le template PVC PostgreSQL
+  ansible.builtin.copy:
+    src: chart/postgresql-pvc.yaml
+    dest: '{{ sonarqube_chart_path }}/templates/postgresql-pvc.yaml'
+    mode: '0644'
+
+- name: Appliquer les values personnalisées
+  ansible.builtin.template:
+    src: sonarqube-values.yml.j2
+    dest: '{{ sonarqube_chart_path }}/values.yaml'
+    mode: '0644'
+
+- name: Mettre à jour Chart.yaml avec les métadonnées du projet
+  ansible.builtin.copy:
+    dest: '{{ sonarqube_chart_path }}/Chart.yaml'
+    content: |
+      apiVersion: v2
+      name: sonarqube
+      description: SonarQube déployé pour Quantum Motors DevOps
+      type: application
+      version: 1.0.0
+      appVersion: "{{ sonarqube_image_tag }}"
+    mode: '0644'

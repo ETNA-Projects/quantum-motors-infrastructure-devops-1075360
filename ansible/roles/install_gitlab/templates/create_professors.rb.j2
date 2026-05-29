@@ -1,0 +1,34 @@
+# Script Ruby — Création des comptes administrateurs professeurs
+# Idempotent : vérifie l'existence avant création
+
+# Sur petites VMs, certaines requêtes d'initialisation GitLab peuvent dépasser
+# le statement_timeout par défaut. On le neutralise pour cette session.
+ActiveRecord::Base.connection.execute("SET statement_timeout TO 0")
+ActiveRecord::Base.connection.execute("SET lock_timeout TO 0")
+
+{% for user in gitlab_professor_users %}
+existing = User.find_by_username({{ user.login | to_json }})
+if existing
+  puts "User {{ user.login }} already exists, skipping"
+else
+  u = User.new(
+    username:              {{ user.login | to_json }},
+    name:                  {{ user.name | to_json }},
+    email:                 {{ user.email | to_json }},
+    password:              {{ user.password | to_json }},
+    password_confirmation: {{ user.password | to_json }},
+    admin:                 true,
+    confirmed_at:          Time.now,
+    skip_confirmation:     true
+  )
+  u.build_namespace
+  u.namespace.organization = Organizations::Organization.first
+  if u.save
+    puts "Created user {{ user.login }}"
+  else
+    msg = u.errors.full_messages.join(', ')
+    puts "Failed to create {{ user.login }}: #{msg}"
+    raise msg
+  end
+end
+{% endfor %}

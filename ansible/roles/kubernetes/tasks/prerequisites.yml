@@ -1,0 +1,59 @@
+---
+- name: Désactiver le swap immédiatement
+  ansible.builtin.command: swapoff -a
+  changed_when: false
+
+- name: Désactiver le swap dans /etc/fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#].*\s+swap\s+.*)$'
+    replace: '# \1'
+
+- name: Charger les modules noyau au démarrage
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/k8s.conf
+    content: |
+      overlay
+      br_netfilter
+    mode: '0644'
+
+- name: Charger overlay
+  community.general.modprobe:
+    name: overlay
+    state: present
+
+- name: Charger br_netfilter
+  community.general.modprobe:
+    name: br_netfilter
+    state: present
+
+- name: Configurer les paramètres sysctl pour Kubernetes
+  ansible.posix.sysctl:
+    name: '{{ item.key }}'
+    value: '{{ item.value }}'
+    sysctl_file: /etc/sysctl.d/k8s.conf
+    reload: true
+  loop:
+    - { key: 'net.bridge.bridge-nf-call-iptables', value: '1' }
+    - { key: 'net.bridge.bridge-nf-call-ip6tables', value: '1' }
+    - { key: 'net.ipv4.ip_forward', value: '1' }
+    - { key: 'vm.max_map_count', value: '262144' }
+
+- name: Attendre la libération du verrou dpkg
+  ansible.builtin.shell: |
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+      sleep 5
+    done
+  changed_when: false
+  timeout: 120
+
+- name: Installer les paquets prérequis
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gpg
+      - nfs-common
+    state: present
+    update_cache: true

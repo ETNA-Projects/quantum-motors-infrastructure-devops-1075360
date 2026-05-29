@@ -1,0 +1,9 @@
+---
+- name: Installation de Helm
+  ansible.builtin.import_tasks: helm_install.yml
+
+- name: Création du Helm Chart SonarQube
+  ansible.builtin.import_tasks: chart_create.yml
+
+- name: Déploiement de SonarQube
+  ansible.builtin.import_tasks: deploy.yml

@@ -1,0 +1,91 @@
+---
+# Nettoyage disque sur les nœuds Kubernetes
+# A lancer quand un node passe en DiskPressure (pods Evicted en cascade)
+- name: Nettoyage disque cluster Kubernetes
+  hosts: k8s_master
+  become: true
+  gather_facts: false
+
+  vars:
+    kubectl: 'kubectl --kubeconfig=/etc/kubernetes/admin.conf'
+
+  tasks:
+    - name: Disque avant nettoyage
+      ansible.builtin.command: df -h /
+      register: df_before
+      changed_when: false
+
+    - name: Afficher disque avant
+      ansible.builtin.debug:
+        var: df_before.stdout_lines
+
+    - name: Supprimer les pods Evicted/Failed dans tous les namespaces
+      ansible.builtin.shell: |
+        {{ kubectl }} get pods -A --field-selector=status.phase=Failed -o json |
+          jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name)"' |
+          while read ns name; do
+            {{ kubectl }} -n "$ns" delete pod "$name" --ignore-not-found --grace-period=0 --force 2>/dev/null || true
+          done
+      changed_when: true
+      ignore_errors: true
+
+    - name: Supprimer ReplicaSets vides (0/0)
+      ansible.builtin.shell: |
+        {{ kubectl }} get rs -A -o json |
+          jq -r '.items[] | select(.spec.replicas == 0 and .status.replicas == 0) | "\(.metadata.namespace) \(.metadata.name)"' |
+          while read ns name; do
+            {{ kubectl }} -n "$ns" delete rs "$name" --ignore-not-found 2>/dev/null || true
+          done
+      changed_when: true
+      ignore_errors: true
+
+  handlers: []
+
+- name: Nettoyage disque sur tous les nœuds
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    # NB: on évite `crictl rmi --prune` qui peut casser des snapshots overlayfs
+    # encore référencés par des conteneurs sibling créés via docker.sock du runner.
+    # On laisse le GC kubelet (--image-gc-high-threshold/low-threshold) faire le job.
+    - name: Lister les images dangling Docker
+      ansible.builtin.shell: docker images -f "dangling=true" -q | wc -l
+      register: dangling_count
+      changed_when: false
+      ignore_errors: true
+
+    - name: Prune Docker dangling (sans toucher au cache de build ni aux volumes)
+      ansible.builtin.command: docker image prune -f
+      register: docker_prune
+      changed_when: "'Total reclaimed space' in docker_prune.stdout"
+      ignore_errors: true
+
+    - name: Prune containers Docker arrêtés
+      ansible.builtin.command: docker container prune -f
+      register: docker_container_prune
+      changed_when: "'Total reclaimed space' in docker_container_prune.stdout"
+      ignore_errors: true
+
+    - name: Truncate vieux logs de pods (>2 jours)
+      ansible.builtin.shell: |
+        find /var/log/pods -name "*.log" -mtime +2 -delete 2>/dev/null || true
+        find /var/log/containers -name "*.log*" -mtime +2 -delete 2>/dev/null || true
+      changed_when: true
+      ignore_errors: true
+
+    - name: Vacuum journalctl (>2 jours)
+      ansible.builtin.command: journalctl --vacuum-time=2d
+      register: journal_vacuum
+      changed_when: "'Vacuuming done' in journal_vacuum.stderr or 'Deleted' in journal_vacuum.stderr"
+      ignore_errors: true
+
+    - name: Disque après nettoyage
+      ansible.builtin.command: df -h /
+      register: df_after
+      changed_when: false
+
+    - name: Afficher disque après
+      ansible.builtin.debug:
+        var: df_after.stdout_lines

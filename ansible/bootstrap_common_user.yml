@@ -1,0 +1,76 @@
+---
+- name: Bootstrap d'un utilisateur SSH commun sur toutes les VMs
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    common_ssh_user: ansible
+    common_ssh_public_key_path: "{{ lookup('env', 'HOME') }}/.ssh/quantum_id.pub"
+
+  pre_tasks:
+    - name: Vérifier la présence de la clé publique sur la machine de contrôle
+      ansible.builtin.stat:
+        path: '{{ common_ssh_public_key_path }}'
+      delegate_to: localhost
+      run_once: true
+      become: false
+      register: ssh_public_key_file
+
+    - name: Arrêter le playbook si la clé publique est absente
+      ansible.builtin.fail:
+        msg: >-
+          Clé publique introuvable: {{ common_ssh_public_key_path }}.
+          Générez-la avec ssh-keygen -t ed25519 -f ~/.ssh/quantum_id -N "".
+      when: not ssh_public_key_file.stat.exists
+      run_once: true
+
+  tasks:
+    - name: Créer l'utilisateur SSH commun
+      ansible.builtin.user:
+        name: '{{ common_ssh_user }}'
+        shell: /bin/bash
+        create_home: true
+        groups: sudo
+        append: true
+
+    - name: Installer la clé publique SSH sur l'utilisateur commun
+      ansible.posix.authorized_key:
+        user: '{{ common_ssh_user }}'
+        key: "{{ lookup('file', common_ssh_public_key_path) }}"
+        state: present
+        manage_dir: true
+
+    - name: Autoriser sudo sans mot de passe pour l'utilisateur commun
+      ansible.builtin.copy:
+        dest: '/etc/sudoers.d/90-{{ common_ssh_user }}'
+        content: "{{ common_ssh_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        owner: root
+        group: root
+        mode: '0440'
+        validate: 'visudo -cf %s'
+
+- name: Basculer automatiquement l'inventaire vers l'utilisateur commun
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    common_ssh_user: ansible
+
+  tasks:
+    - name: Vérifier si l'inventaire de bootstrap existe déjà
+      ansible.builtin.stat:
+        path: '{{ playbook_dir }}/inventory/hosts.bootstrap.ini'
+      register: bootstrap_inventory_file
+
+    - name: Sauvegarder l'inventaire actuel en mode bootstrap (une seule fois)
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/inventory/hosts.ini'
+        dest: '{{ playbook_dir }}/inventory/hosts.bootstrap.ini'
+        mode: '0644'
+      when: not bootstrap_inventory_file.stat.exists
+
+    - name: Générer l'inventaire final avec utilisateur commun
+      ansible.builtin.template:
+        src: '{{ playbook_dir }}/templates/hosts.common.ini.j2'
+        dest: '{{ playbook_dir }}/inventory/hosts.ini'
+        mode: '0644'

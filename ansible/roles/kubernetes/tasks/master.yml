@@ -1,0 +1,56 @@
+---
+- name: Vérifier si le cluster est déjà initialisé
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: k8s_initialized
+
+- name: Initialiser le cluster avec kubeadm
+  ansible.builtin.command: >
+    kubeadm init
+    --pod-network-cidr={{ pod_network_cidr }}
+    --apiserver-advertise-address={{ ansible_host }}
+  when: not k8s_initialized.stat.exists
+  register: kubeadm_init_result
+
+- name: Créer le répertoire .kube pour l'utilisateur
+  ansible.builtin.file:
+    path: "{{ kubeconfig_home }}/.kube"
+    state: directory
+    owner: "{{ kubeconfig_user }}"
+    group: "{{ kubeconfig_user }}"
+    mode: "0755"
+
+- name: Copier admin.conf vers kubeconfig utilisateur
+  ansible.builtin.copy:
+    src: /etc/kubernetes/admin.conf
+    dest: "{{ kubeconfig_home }}/.kube/config"
+    remote_src: true
+    owner: "{{ kubeconfig_user }}"
+    group: "{{ kubeconfig_user }}"
+    mode: "0600"
+    force: false
+
+- name: Installer le CNI Flannel
+  ansible.builtin.command: kubectl apply -f {{ flannel_manifest_url }}
+  environment:
+    KUBECONFIG: "{{ kubeconfig_home }}/.kube/config"
+  register: flannel_apply
+  changed_when: "'created' in flannel_apply.stdout or 'configured' in flannel_apply.stdout"
+
+- name: Retirer le taint control-plane (pour permettre le scheduling sur le master si besoin)
+  ansible.builtin.command: kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+  environment:
+    KUBECONFIG: "{{ kubeconfig_home }}/.kube/config"
+  failed_when: false
+  changed_when: false
+
+- name: Générer la commande de join pour les workers
+  ansible.builtin.command: kubeadm token create --print-join-command --ttl 1h
+  register: k8s_join_command_raw
+  changed_when: false
+
+- name: Écrire la commande de join sur le master
+  ansible.builtin.copy:
+    content: "{{ k8s_join_command_raw.stdout }}"
+    dest: "{{ k8s_join_command_path }}"
+    mode: "0600"

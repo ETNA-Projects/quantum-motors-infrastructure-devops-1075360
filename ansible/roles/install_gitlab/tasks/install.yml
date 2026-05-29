@@ -1,0 +1,32 @@
+---
+- name: Installer les paquets prérequis
+  ansible.builtin.apt:
+    name:
+      - curl
+      - openssh-server
+      - ca-certificates
+      - perl
+    state: present
+    update_cache: true
+
+- name: Ajouter la clé GPG GitLab
+  ansible.builtin.get_url:
+    url: https://packages.gitlab.com/gpg.key
+    dest: /etc/apt/keyrings/gitlab.asc
+    mode: "0644"
+    force: false
+
+- name: Ajouter le dépôt GitLab CE
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [signed-by=/etc/apt/keyrings/gitlab.asc]
+      https://packages.gitlab.com/gitlab/gitlab-ce/debian/
+      {{ ansible_distribution_release }} main
+    filename: gitlab-ce
+    state: present
+
+- name: Installer GitLab CE
+  ansible.builtin.apt:
+    name: "gitlab-ce={{ gitlab_version }}"
+    state: present
+    update_cache: true

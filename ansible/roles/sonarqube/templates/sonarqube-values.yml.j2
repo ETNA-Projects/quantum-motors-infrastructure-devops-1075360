@@ -1,0 +1,64 @@
+# values.yaml — Helm Chart SonarQube (Quantum Motors)
+# Généré par Ansible — ne pas modifier manuellement
+
+replicaCount: 1
+
+image:
+  repository: sonarqube
+  tag: "{{ sonarqube_image_tag }}"
+  pullPolicy: IfNotPresent
+
+service:
+  type: {{ sonarqube_service_type }}
+  port: 9000
+  nodePort: {{ sonarqube_node_port }}
+
+resources:
+  requests:
+    memory: "{{ sonarqube_resources.requests.memory }}"
+    cpu: "{{ sonarqube_resources.requests.cpu }}"
+  limits:
+    memory: "{{ sonarqube_resources.limits.memory }}"
+    cpu: "{{ sonarqube_resources.limits.cpu }}"
+
+env:
+  - name: SONAR_JDBC_URL
+    value: "jdbc:postgresql://{{ sonarqube_postgresql_name }}:{{ sonarqube_postgresql_port }}/{{ sonarqube_postgresql_database }}"
+  - name: SONAR_JDBC_USERNAME
+    value: "{{ sonarqube_postgresql_username }}"
+  - name: SONAR_JDBC_PASSWORD
+    value: "{{ sonarqube_postgresql_password }}"
+  - name: SONAR_WEB_JAVAOPTS
+    value: "{{ sonarqube_jvm_heap }}"
+  - name: SONAR_CE_JAVAOPTS
+    value: "{{ sonarqube_jvm_heap }}"
+  - name: SONAR_SEARCH_JAVAOPTS
+    value: "{{ sonarqube_search_jvm_heap }}"
+
+postgresql:
+  name: "{{ sonarqube_postgresql_name }}"
+  image:
+    repository: "{{ sonarqube_postgresql_image_repository }}"
+    tag: "{{ sonarqube_postgresql_image_tag }}"
+    pullPolicy: IfNotPresent
+  service:
+    port: {{ sonarqube_postgresql_port }}
+  auth:
+    database: "{{ sonarqube_postgresql_database }}"
+    username: "{{ sonarqube_postgresql_username }}"
+    password: "{{ sonarqube_postgresql_password }}"
+  persistence:
+    enabled: true
+    size: "{{ sonarqube_postgresql_pvc_size }}"
+    pvName: "{{ sonarqube_postgresql_pv_name }}"
+    reclaimPolicy: "{{ sonarqube_postgresql_pv_reclaim_policy }}"
+    nfsServer: "{{ sonarqube_postgresql_nfs_server }}"
+    nfsPath: "{{ sonarqube_postgresql_nfs_path }}"
+    storageClass: "{{ sonarqube_postgresql_storage_class }}"
+  resources:
+    requests:
+      memory: "{{ sonarqube_postgresql_resources.requests.memory }}"
+      cpu: "{{ sonarqube_postgresql_resources.requests.cpu }}"
+    limits:
+      memory: "{{ sonarqube_postgresql_resources.limits.memory }}"
+      cpu: "{{ sonarqube_postgresql_resources.limits.cpu }}"

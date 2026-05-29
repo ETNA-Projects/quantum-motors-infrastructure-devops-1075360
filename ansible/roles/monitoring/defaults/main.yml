@@ -1,0 +1,23 @@
+---
+# Variables du role monitoring.
+# Toutes idempotentes : modifier la valeur entraine simplement la mise a jour
+# du manifest applique sur le cluster.
+
+monitoring_namespace: observability
+monitoring_remote_dir: /tmp/quantum-monitoring
+monitoring_kubeconfig: '/home/{{ ansible_user }}/.kube/config'
+
+# Liste de manifests appliques dans l ordre.
+# - prometheus.yml : Prometheus + node-exporter (DaemonSet) + kube-state-metrics
+# - grafana.yml : Grafana + datasources (Prometheus, Loki) auto-provisionnees
+# - grafana-dashboards.yml : 3 dashboards (Nodes, Apps, Logs) en ConfigMaps
+# - uptime-kuma.yml : status page publique + historique incidents (BONUS)
+# - ingress.yml : routes Traefik (status.*, grafana.*, prometheus.*)
+monitoring_manifests:
+  - logging.yml
+  - elk.yml
+  - monitoring.yml
+  - grafana.yml
+  - grafana-dashboards.yml
+  - uptime-kuma.yml
+  - ingress.yml

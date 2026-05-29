@@ -1,0 +1,17 @@
+---
+# Playbook DNS interne — installe dnsmasq sur VM4 et expose la zone
+# *.quantum.local -> 172.16.248.235 (IP de Traefik).
+#
+# Usage :
+#   ansible-playbook -i inventory/hosts.ini dns.yml \
+#     --vault-password-file ~/.vault_pass
+#
+# Côté client (PC de démo), il suffit ensuite d'ajouter VM4 (172.16.248.240)
+# comme serveur DNS sur la carte réseau pour résoudre front.quantum.local,
+# api.quantum.local, preprod.front.quantum.local, etc.
+
+- name: Déploiement du DNS interne sur VM4
+  hosts: gitlab
+  become: true
+  roles:
+    - role: dns

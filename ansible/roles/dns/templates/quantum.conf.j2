@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+# Configuration dnsmasq pour la zone interne {{ quantum_domain }}.
+# Toute modification manuelle sera écrasée au prochain run Ansible.
+
+# Écoute uniquement sur l'IP externe pour ne pas entrer en conflit
+# avec systemd-resolved qui occupe 127.0.0.53.
+listen-address={{ dns_listen_address }}
+bind-interfaces
+port=53
+
+# On ne lit pas /etc/resolv.conf : les upstreams sont déclarés ci-dessous.
+no-resolv
+no-poll
+
+# Hygiène : ne pas relayer les requêtes incomplètes ou les RFC1918 inverses.
+domain-needed
+bogus-priv
+
+# Zone interne faisant autorité : *.{{ quantum_domain }} -> {{ quantum_ingress_ip }}
+local=/{{ quantum_domain }}/
+address=/{{ quantum_domain }}/{{ quantum_ingress_ip }}
+
+# Forwarders pour tout le reste (DNS public).
+{% for srv in dns_upstream_servers %}
+server={{ srv }}
+{% endfor %}
+
+# Logs utiles pour la démo / debug.
+log-queries
+log-facility=/var/log/dnsmasq.log

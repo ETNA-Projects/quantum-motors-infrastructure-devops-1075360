@@ -1,0 +1,28 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod
+  labels:
+    environment: production
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: preprod
+  labels:
+    environment: preproduction
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ci-cd
+  labels:
+    environment: ci-cd
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+  labels:
+    environment: observability

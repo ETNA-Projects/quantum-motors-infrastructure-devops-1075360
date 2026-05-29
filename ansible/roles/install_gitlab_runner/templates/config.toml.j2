@@ -1,0 +1,24 @@
+concurrent = {{ gitlab_runner_concurrent }}
+check_interval = 0
+shutdown_timeout = 0
+
+[session_server]
+  session_timeout = 1800
+
+[[runners]]
+  name = "{{ gitlab_runner_name }}"
+  url = "{{ gitlab_url }}"
+  executor = "docker"
+
+  [runners.docker]
+    image = "docker:latest"
+    privileged = true
+    disable_cache = false
+    volumes = [
+      "/var/run/docker.sock:/var/run/docker.sock",
+      "{{ kubeconfig_path }}:/root/.kube/config:ro",
+      "/certs/client",
+      "/cache"
+    ]
+    shm_size = 0
+    tls_verify = false

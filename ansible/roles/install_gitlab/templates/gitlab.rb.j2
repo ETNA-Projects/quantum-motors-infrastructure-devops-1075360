@@ -1,0 +1,71 @@
+## gitlab.rb — Configuration GitLab CE
+## Géré par Ansible — ne pas modifier manuellement
+
+external_url '{{ gitlab_external_url }}'
+
+# Registry Docker intégrée
+registry_external_url '{{ gitlab_registry_external_url }}'
+gitlab_rails['registry_enabled'] = {{ gitlab_registry_enabled | lower }}
+
+# Désactiver l'envoi de mail de confirmation et valider les comptes automatiquement
+gitlab_rails['send_email_confirmation'] = false
+gitlab_rails['email_confirmation_setting'] = 'off'
+gitlab_rails['signup_enabled'] = {{ gitlab_signup_enabled | lower }}
+
+# Désactiver SMTP (pas de serveur mail dans ce contexte)
+gitlab_rails['smtp_enable'] = false
+
+# Mot de passe root initial (pris en compte uniquement au premier reconfigure)
+gitlab_rails['initial_root_password'] = '{{ vault_gitlab_root_password }}'
+gitlab_rails['initial_shared_runners_registration_token'] = false
+
+# Autoriser le health check depuis n'importe quelle IP (nécessaire pour Ansible et monitoring)
+gitlab_rails['monitoring_whitelist'] = ['0.0.0.0/0']
+
+{% if gitlab_low_memory_profile_enabled %}
+# Profil low-memory pour petites VMs
+puma['worker_processes'] = {{ gitlab_puma_worker_processes }}
+sidekiq['concurrency'] = {{ gitlab_sidekiq_concurrency }}
+
+postgresql['shared_buffers'] = '{{ gitlab_postgresql_shared_buffers }}'
+postgresql['effective_cache_size'] = '{{ gitlab_postgresql_effective_cache_size }}'
+postgresql['work_mem'] = '{{ gitlab_postgresql_work_mem }}'
+
+gitlab_rails['env'] = {
+  'MALLOC_CONF' => '{{ gitlab_malloc_conf }}'
+}
+
+gitaly['env'] = {
+  'MALLOC_CONF' => '{{ gitlab_malloc_conf }}',
+  'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '{{ gitlab_gitaly_command_spawn_max_parallel }}'
+}
+
+gitaly['configuration'] = {
+  concurrency: [
+    {
+      'rpc' => '/gitaly.SmartHTTPService/PostReceivePack',
+      'max_per_repo' => {{ gitlab_gitaly_smart_http_max_per_repo }},
+    },
+    {
+      'rpc' => '/gitaly.SSHService/SSHUploadPack',
+      'max_per_repo' => {{ gitlab_gitaly_ssh_upload_max_per_repo }},
+    },
+  ],
+}
+{% endif %}
+
+{% if gitlab_disable_embedded_monitoring %}
+prometheus_monitoring['enable'] = false
+prometheus['enable'] = false
+alertmanager['enable'] = false
+{% endif %}
+
+{% if gitlab_disable_exporters %}
+gitlab_exporter['enable'] = false
+gitlab_kas['enable'] = false
+node_exporter['enable'] = false
+postgres_exporter['enable'] = false
+redis_exporter['enable'] = false
+puma['exporter_enabled'] = false
+sidekiq['metrics_enabled'] = false
+{% endif %}

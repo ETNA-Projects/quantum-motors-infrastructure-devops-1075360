@@ -1,0 +1,92 @@
+---
+- name: Repair prod MariaDB after tc.log corruption
+  hosts: vm1
+  become: true
+  gather_facts: false
+  vars:
+    kubeconfig_path: /etc/kubernetes/admin.conf
+    db_namespace: prod
+    db_pvc: mariadb-pvc
+    repair_pod: mariadb-repair
+    db_deployment: mariadb
+  tasks:
+    - name: Delete previous repair pod if present
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} delete pod {{ repair_pod }} --ignore-not-found=true
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Launch repair pod to clean tc.log
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        cat <<'EOF' | kubectl -n {{ db_namespace }} apply -f -
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: {{ repair_pod }}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: repair
+              image: busybox:1.36
+              command: ["sh", "-c", "ls -la /var/lib/mysql; rm -f /var/lib/mysql/tc.log /var/lib/mysql/tc.log.*; ls -la /var/lib/mysql"]
+              volumeMounts:
+                - name: data
+                  mountPath: /var/lib/mysql
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: {{ db_pvc }}
+        EOF
+      args:
+        executable: /bin/bash
+
+    - name: Wait for repair pod completion
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} wait --for=condition=Ready pod/{{ repair_pod }} --timeout=120s || true
+        kubectl -n {{ db_namespace }} wait --for=jsonpath='{.status.phase}'=Succeeded pod/{{ repair_pod }} --timeout=120s
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Show repair pod logs
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} logs {{ repair_pod }}
+      args:
+        executable: /bin/bash
+      register: repair_logs
+      changed_when: false
+
+    - name: Delete repair pod
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} delete pod {{ repair_pod }} --ignore-not-found=true
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Restart MariaDB deployment
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} rollout restart deployment/{{ db_deployment }}
+        kubectl -n {{ db_namespace }} rollout status deployment/{{ db_deployment }} --timeout=240s
+      args:
+        executable: /bin/bash
+      register: rollout_restart
+      changed_when: false
+
+    - name: Display repair and rollout summary
+      ansible.builtin.debug:
+        msg:
+          - 'Repair logs: {{ repair_logs.stdout | trim }}'
+          - 'Rollout: {{ rollout_restart.stdout | trim }}'

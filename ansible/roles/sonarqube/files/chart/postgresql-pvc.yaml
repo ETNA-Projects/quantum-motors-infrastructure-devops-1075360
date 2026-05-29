@@ -1,0 +1,22 @@
+{{- if .Values.postgresql.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.postgresql.name }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sonarqube.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgresql
+spec:
+  storageClassName: "{{ .Values.postgresql.persistence.storageClass }}"
+  volumeName: {{ .Values.postgresql.persistence.pvName }}
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresql.persistence.size }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.postgresql.name }}
+      app.kubernetes.io/component: postgresql
+{{- end }}

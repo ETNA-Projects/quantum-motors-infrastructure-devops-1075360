@@ -1,0 +1,29 @@
+---
+# URL of the self-hosted GitLab instance
+gitlab_url: 'http://172.16.248.240'
+
+# Maximum number of concurrent jobs each runner process will handle
+gitlab_runner_concurrent: 4
+
+# Docker image used by the runner service container
+gitlab_runner_image: 'gitlab/gitlab-runner:alpine'
+
+# Base directory on the host where each runner stores its config.toml
+gitlab_runner_config_dir: '/etc/gitlab-runner'
+
+# Absolute path to kubeconfig on the host, mounted into each runner container
+kubeconfig_path: '/home/charpe_m/.kube/config'
+
+# At least two runners are required for CI parallelization.
+# registration_token can be omitted to fallback to vault_gitlab_runner_token.
+gitlab_runners:
+  - runner_name: 'quantum-motors-runner-1'
+    container_name: 'gitlab-runner-1'
+    registration_token: '{{ vault_gitlab_runner_token }}'
+
+  - runner_name: 'quantum-motors-runner-2'
+    container_name: 'gitlab-runner-2'
+    registration_token: '{{ vault_gitlab_runner_token }}'
+
+# Backward-compatibility for templates still referencing the old single-runner name.
+gitlab_runner_name: '{{ gitlab_runners[0].runner_name }}'

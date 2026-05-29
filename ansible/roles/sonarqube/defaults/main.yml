@@ -1,0 +1,47 @@
+---
+helm_install_script_url: 'https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3'
+helm_install_path: '/usr/local/bin/helm'
+
+sonarqube_namespace: 'observability'
+sonarqube_chart_base_path: '/opt/helm-charts'
+sonarqube_chart_path: '{{ sonarqube_chart_base_path }}/sonarqube'
+sonarqube_helm_timeout: '15m'
+sonarqube_service_type: 'NodePort'
+sonarqube_node_port: 30900
+
+sonarqube_image_tag: '10.6.0-community'
+
+sonarqube_postgresql_name: 'sonarqube-postgresql'
+sonarqube_postgresql_image_repository: 'postgres'
+sonarqube_postgresql_image_tag: '16.4-alpine'
+sonarqube_postgresql_port: 5432
+sonarqube_postgresql_database: 'sonarqube'
+sonarqube_postgresql_username: 'sonarqube'
+sonarqube_postgresql_password: 'sonarqube'
+sonarqube_postgresql_pvc_size: '8Gi'
+sonarqube_postgresql_pv_name: 'sonarqube-postgresql-pv'
+sonarqube_postgresql_pv_reclaim_policy: 'Retain'
+sonarqube_postgresql_nfs_server: "{{ gitlab_external_url | regex_replace('^https?://', '') | regex_replace(':.*$', '') }}"
+sonarqube_postgresql_nfs_path: '/srv/nfs/observability'
+sonarqube_postgresql_storage_class: ''
+sonarqube_postgresql_resources:
+  requests:
+    memory: '256Mi'
+    cpu: '100m'
+  limits:
+    memory: '512Mi'
+    cpu: '500m'
+
+# Limites adaptées aux VMs 4 Go RAM
+sonarqube_resources:
+  requests:
+    memory: '1Gi'
+    cpu: '250m'
+  limits:
+    memory: '2Gi'
+    cpu: '1000m'
+
+sonarqube_jvm_heap: '-Xms512m -Xmx1024m'
+sonarqube_search_jvm_heap: '-Xms512m -Xmx512m'
+
+kubeconfig_home: '/home/{{ ansible_user }}'

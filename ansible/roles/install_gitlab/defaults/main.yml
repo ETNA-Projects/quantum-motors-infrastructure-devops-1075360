@@ -1,0 +1,34 @@
+---
+gitlab_version: '17.9.0-ce.0'
+gitlab_external_url: 'http://{{ ansible_host }}'
+gitlab_registry_enabled: true
+gitlab_registry_external_url: 'http://{{ ansible_host }}:5050'
+gitlab_signup_enabled: false
+gitlab_rb_path: '/etc/gitlab/gitlab.rb'
+
+# Optimisations / environnement contraint en memoire
+gitlab_swap_enabled: true
+gitlab_swap_file_path: '/swapfile'
+gitlab_swap_size_mb: 8192
+gitlab_swap_swappiness: 30
+
+gitlab_low_memory_profile_enabled: true
+gitlab_puma_worker_processes: 0
+gitlab_sidekiq_concurrency: 2
+gitlab_disable_embedded_monitoring: true
+gitlab_disable_exporters: true
+gitlab_malloc_conf: 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+gitlab_gitaly_command_spawn_max_parallel: 1
+gitlab_gitaly_smart_http_max_per_repo: 1
+gitlab_gitaly_ssh_upload_max_per_repo: 1
+gitlab_postgresql_shared_buffers: '256MB'
+gitlab_postgresql_effective_cache_size: '512MB'
+gitlab_postgresql_work_mem: '4MB'
+
+nfs_export_base: '/srv/nfs'
+nfs_clients_cidr: '172.16.248.0/23'
+nfs_exports:
+  - path: '{{ nfs_export_base }}/prod'
+  - path: '{{ nfs_export_base }}/preprod'
+  - path: '{{ nfs_export_base }}/observability'
+  - path: '{{ nfs_export_base }}/monitoring'

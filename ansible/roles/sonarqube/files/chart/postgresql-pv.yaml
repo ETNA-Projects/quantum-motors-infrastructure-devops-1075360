@@ -1,0 +1,19 @@
+{{- if .Values.postgresql.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ .Values.postgresql.persistence.pvName }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.postgresql.name }}
+    app.kubernetes.io/component: postgresql
+spec:
+  capacity:
+    storage: {{ .Values.postgresql.persistence.size }}
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: {{ .Values.postgresql.persistence.reclaimPolicy }}
+  storageClassName: "{{ .Values.postgresql.persistence.storageClass }}"
+  nfs:
+    server: {{ .Values.postgresql.persistence.nfsServer }}
+    path: {{ .Values.postgresql.persistence.nfsPath }}
+{{- end }}

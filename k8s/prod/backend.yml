@@ -1,0 +1,114 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: prod
+data:
+  PORT: "3000"
+  HOST: "0.0.0.0"
+  CORS_ORIGIN: "*"
+  CAR_SERVICE_IMAGE_URL: "http://172.16.248.235:30001"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backend-secret
+  namespace: prod
+type: Opaque
+stringData:
+  DATABASE_URL: "mysql://quantum:Qu@ntumP@ss@mariadb:3306/quantum-motors"
+  ADMIN_PASSWORD: "P@ssw0rd!"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: prod
+  labels:
+    app: backend
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      imagePullSecrets:
+        - name: gitlab-registry
+      initContainers:
+        - name: prisma-migrate
+          image: 172.16.248.240:5050/quantum-motors/backend:latest
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              set -o pipefail
+              echo "[init] running prisma migrate deploy"
+              if ! npx prisma migrate deploy 2>&1 | tee /tmp/migrate.log; then
+                if grep -q "P3005" /tmp/migrate.log; then
+                  echo "[init] P3005 detected, baselining existing migrations"
+                  for m in prisma/migrations/*/; do
+                    name=$(basename "$m")
+                    [ "$name" = "*" ] && continue
+                    echo "[init]   marking $name as applied"
+                    npx prisma migrate resolve --applied "$name" || true
+                  done
+                  echo "[init] retrying prisma migrate deploy after baseline"
+                  npx prisma migrate deploy
+                else
+                  echo "[init] migrate failed without P3005"
+                  cat /tmp/migrate.log
+                  exit 1
+                fi
+              fi
+          envFrom:
+            - configMapRef:
+                name: backend-config
+            - secretRef:
+                name: backend-secret
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+      containers:
+        - name: backend
+          image: 172.16.248.240:5050/quantum-motors/backend:latest
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: backend-config
+            - secretRef:
+                name: backend-secret
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: prod
+  labels:
+    app: backend
+spec:
+  type: NodePort
+  selector:
+    app: backend
+  ports:
+    - protocol: TCP
+      port: 3000
+      targetPort: 3000
+      nodePort: 30001

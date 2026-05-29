@@ -1,0 +1,31 @@
+---
+- name: Créer le namespace observability (idempotent)
+  ansible.builtin.shell: >
+    kubectl create namespace {{ sonarqube_namespace }} --dry-run=client -o yaml
+    | kubectl apply -f -
+  environment:
+    KUBECONFIG: '{{ kubeconfig_home }}/.kube/config'
+  changed_when: false
+
+- name: Déployer SonarQube via helm upgrade --install
+  ansible.builtin.command: >
+    helm upgrade --install sonarqube {{ sonarqube_chart_path }}
+    -f {{ sonarqube_chart_path }}/values.yaml
+    -n {{ sonarqube_namespace }}
+    --wait
+    --timeout {{ sonarqube_helm_timeout }}
+  environment:
+    KUBECONFIG: '{{ kubeconfig_home }}/.kube/config'
+  register: helm_deploy
+  changed_when: "'has been upgraded' in helm_deploy.stdout or 'has been deployed' in helm_deploy.stdout"
+  ignore_errors: true
+
+- name: Afficher le statut du déploiement SonarQube (non-bloquant)
+  ansible.builtin.command: >
+    kubectl rollout status deployment/sonarqube
+    -n {{ sonarqube_namespace }}
+    --timeout=60s
+  environment:
+    KUBECONFIG: '{{ kubeconfig_home }}/.kube/config'
+  changed_when: false
+  ignore_errors: true

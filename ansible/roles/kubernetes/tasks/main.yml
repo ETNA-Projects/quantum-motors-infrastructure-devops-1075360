@@ -1,0 +1,21 @@
+---
+# Point d'entrée du rôle — délègue aux fichiers de tâches spécialisés.
+# L'appel conditionnel master/worker est géré dans infrastructure.yml
+# via import_role tasks_from.
+
+- name: Prérequis système
+  ansible.builtin.import_tasks: prerequisites.yml
+
+- name: containerd
+  ansible.builtin.import_tasks: containerd.yml
+
+- name: kubeadm / kubelet / kubectl
+  ansible.builtin.import_tasks: kubeadm.yml
+
+- name: Initialisation master
+  ansible.builtin.import_tasks: master.yml
+  when: inventory_hostname in groups['k8s_master']
+
+- name: Join worker
+  ansible.builtin.import_tasks: worker.yml
+  when: inventory_hostname in groups['k8s_workers']

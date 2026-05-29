@@ -1,0 +1,112 @@
+---
+- name: Verify MariaDB persistence in prod
+  hosts: vm1
+  become: true
+  gather_facts: false
+  vars:
+    kubeconfig_path: /etc/kubernetes/admin.conf
+    db_namespace: prod
+    db_deployment: mariadb
+    db_name: quantum-motors
+    db_root_password: 'R00tP@ssw0rd'
+    test_marker: 'copilot-persistence-test'
+  tasks:
+    - name: Ensure MariaDB deployment is available before test
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} rollout status deployment/{{ db_deployment }} --timeout=240s
+      args:
+        executable: /bin/bash
+      register: deployment_ready
+      changed_when: false
+
+    - name: Wait for a Ready MariaDB pod before test
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} wait --for=condition=Ready pod -l app={{ db_deployment }} --timeout=240s
+      args:
+        executable: /bin/bash
+      register: pod_ready_before
+      changed_when: false
+
+    - name: Insert and read persistence marker before restart
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} exec deploy/{{ db_deployment }} -- mariadb -u root -p'{{ db_root_password }}' {{ db_name }} -e "
+        CREATE TABLE IF NOT EXISTS persistence_check (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          marker VARCHAR(64) UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO persistence_check(marker)
+        VALUES ('{{ test_marker }}')
+        ON DUPLICATE KEY UPDATE marker=marker;
+        SELECT marker FROM persistence_check WHERE marker='{{ test_marker }}';"
+      args:
+        executable: /bin/bash
+      register: before_restart
+      changed_when: false
+
+    - name: Restart MariaDB deployment
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} rollout restart deployment/{{ db_deployment }}
+        kubectl -n {{ db_namespace }} rollout status deployment/{{ db_deployment }} --timeout=240s
+      args:
+        executable: /bin/bash
+      register: restart_result
+
+    - name: Wait for a Ready MariaDB pod after restart
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} wait --for=condition=Ready pod -l app={{ db_deployment }} --timeout=240s
+      args:
+        executable: /bin/bash
+      register: pod_ready_after
+      changed_when: false
+
+    - name: Wait for MariaDB SQL endpoint after restart
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} exec deploy/{{ db_deployment }} -- mariadb -u root -p'{{ db_root_password }}' {{ db_name }} -e "SELECT 1;"
+      args:
+        executable: /bin/bash
+      register: sql_ready_after
+      changed_when: false
+      retries: 20
+      delay: 5
+      until: sql_ready_after.rc == 0
+
+    - name: Read persistence marker after restart
+      ansible.builtin.shell: |
+        set -euo pipefail
+        export KUBECONFIG={{ kubeconfig_path }}
+        kubectl -n {{ db_namespace }} exec deploy/{{ db_deployment }} -- mariadb -u root -p'{{ db_root_password }}' {{ db_name }} -e "
+        SELECT marker FROM persistence_check WHERE marker='{{ test_marker }}';"
+      args:
+        executable: /bin/bash
+      register: after_restart
+      changed_when: false
+
+    - name: Assert marker still exists
+      ansible.builtin.assert:
+        that:
+          - 'test_marker in after_restart.stdout'
+        fail_msg: 'Persistence check FAILED: marker not found after restart'
+        success_msg: 'Persistence check PASSED: marker is still present after restart'
+
+    - name: Show verification outputs
+      ansible.builtin.debug:
+        msg:
+          - 'Deployment readiness: {{ deployment_ready.stdout | trim }}'
+          - 'Pod ready before restart: {{ pod_ready_before.stdout | trim }}'
+          - 'Before restart: {{ before_restart.stdout | trim }}'
+          - 'Pod ready after restart: {{ pod_ready_after.stdout | trim }}'
+          - 'SQL ready after restart: {{ sql_ready_after.stdout | trim }}'
+          - 'After restart: {{ after_restart.stdout | trim }}'

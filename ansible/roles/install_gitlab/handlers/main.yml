@@ -1,0 +1,7 @@
+---
+- name: Reconfigurer GitLab
+  ansible.builtin.command: gitlab-ctl reconfigure
+
+- name: Recharger les exports NFS
+  ansible.builtin.command: exportfs -ra
+  changed_when: false

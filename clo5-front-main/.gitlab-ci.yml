@@ -1,0 +1,317 @@
+stages:
+  - test
+  - build
+  - security
+  - deploy_preprod
+  - validate_preprod
+  - detect_slot
+  - deploy_green
+  - validate_green
+  - switch_traffic
+  - rollback
+
+variables:
+  IMAGE_NAME: "$CI_REGISTRY/quantum-motors/frontend"
+  PROD_API_URL: "http://172.16.248.235:30001"
+  PREPROD_API_URL: "http://172.16.248.235:30002"
+  PREPROD_FRONTEND_URL: "http://172.16.248.235:31002"
+  TRIVY_NO_PROGRESS: "true"
+  TRIVY_SEVERITY: "HIGH,CRITICAL"
+  TRIVY_BLOCKING_SEVERITY: "CRITICAL"
+
+# ─── TEST ─────────────────────────────────────────────────────────────────────
+unit-tests:
+  stage: test
+  image: node:20-alpine
+  before_script:
+    - corepack enable
+    - yarn install --immutable || yarn install --frozen-lockfile
+  script:
+    - npx tsc --noEmit
+    - npx next build
+
+lint:
+  stage: test
+  image: node:20-alpine
+  before_script:
+    - corepack enable
+    - yarn install --immutable || yarn install --frozen-lockfile
+  script:
+    - yarn lint
+
+# ─── BUILD ────────────────────────────────────────────────────────────────────
+build:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  script:
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "main" ]; then
+        API_URL="${PROD_API_URL}"
+      else
+        API_URL="${PREPROD_API_URL}"
+      fi
+      mkdir -p /kaniko/.docker
+      cat > /kaniko/.docker/config.json <<EOF
+      {
+        "auths": {
+          "${CI_REGISTRY}": {
+            "username": "${CI_REGISTRY_USER}",
+            "password": "${CI_REGISTRY_PASSWORD}"
+          }
+        }
+      }
+      EOF
+      /kaniko/executor \
+        --context "${CI_PROJECT_DIR}" \
+        --dockerfile "${CI_PROJECT_DIR}/Dockerfile" \
+        --build-arg NEXT_PUBLIC_API_URL="${API_URL}" \
+        --destination "${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}" \
+        --destination "${IMAGE_NAME}:latest" \
+        --insecure \
+        --skip-tls-verify \
+        --insecure-registry "${CI_REGISTRY}" \
+        --single-snapshot \
+        --snapshot-mode=redo \
+        --compressed-caching=false \
+        --use-new-run \
+        --cleanup
+
+# ─── SECURITY ────────────────────────────────────────────────────────────────
+scan-source:
+  stage: security
+  image:
+    name: aquasec/trivy:0.53.0
+    entrypoint: [""]
+  script:
+    - echo "Non-blocking source scan on ${CI_COMMIT_BRANCH}; vulnerabilities are reported for remediation."
+    - trivy fs --exit-code 0 --severity "${TRIVY_SEVERITY}" --scanners vuln,secret,misconfig --no-progress .
+
+scan-image:
+  stage: security
+  image:
+    name: aquasec/trivy:0.53.0
+    entrypoint: [""]
+  needs:
+    - job: build
+      optional: false
+  script:
+    - echo "Non-blocking image scan on ${CI_COMMIT_BRANCH}; vulnerabilities are reported for remediation."
+    - trivy image --insecure --username "$CI_REGISTRY_USER" --password "$CI_REGISTRY_PASSWORD" --scanners vuln --exit-code 0 --severity "${TRIVY_SEVERITY}" --no-progress "${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"
+
+# ─── DEPLOY PREPROD ───────────────────────────────────────────────────────────
+deploy-preprod:
+  stage: deploy_preprod
+  image: alpine/k8s:1.28.3
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      # Secret recréé à chaque deploy via kubectl apply (idempotent).
+      # Credentials = Deploy Token long-lived (Settings > Repository > Deploy
+      # tokens, scope read_registry) exposé via REGISTRY_PULL_USER/_TOKEN.
+      # Fallback sur CI_REGISTRY_USER/_PASSWORD si les variables ne sont pas
+      # définies (premier setup).
+      PULL_USER="${REGISTRY_PULL_USER:-$CI_REGISTRY_USER}"
+      PULL_TOKEN="${REGISTRY_PULL_TOKEN:-$CI_REGISTRY_PASSWORD}"
+      kubectl -n preprod create secret docker-registry gitlab-registry \
+        --docker-server="${CI_REGISTRY}" \
+        --docker-username="${PULL_USER}" \
+        --docker-password="${PULL_TOKEN}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    - |
+      # Reset des conditions stale de précédent rollout en échec
+      REASON=$(kubectl get deployment frontend -n preprod -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}' 2>/dev/null || echo "")
+      if [ "$REASON" = "ProgressDeadlineExceeded" ]; then
+        echo "Previous rollout failed (ProgressDeadlineExceeded), forcing restart"
+        kubectl rollout restart deployment/frontend -n preprod
+      fi
+    - kubectl set image deployment/frontend frontend="${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}" -n preprod
+    - |
+      if ! kubectl rollout status deployment/frontend -n preprod --timeout=900s; then
+        echo "=== frontend preprod rollout failed — diagnostics ==="
+        kubectl get deployment frontend -n preprod -o wide || true
+        kubectl get pods -n preprod -l app=frontend -o wide || true
+        kubectl describe deployment frontend -n preprod || true
+        kubectl describe pods -n preprod -l app=frontend || true
+        kubectl logs -n preprod -l app=frontend --all-containers=true --tail=100 || true
+        exit 1
+      fi
+  only:
+    - main
+    - preprod
+
+# ─── FUNCTIONAL TESTS PREPROD ────────────────────────────────────────────────
+functional-preprod:
+  stage: validate_preprod
+  image: curlimages/curl:8.6.0
+  script:
+    - curl -fsS "${PREPROD_FRONTEND_URL}" | grep -qi "html"
+  only:
+    - main
+    - preprod
+
+# ─── DETECT ACTIVE SLOT (alternating blue/green) ─────────────────────────────
+detect-slot:
+  stage: detect_slot
+  image: alpine/k8s:1.28.3
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      ACTIVE=$(kubectl -n prod get svc frontend -o jsonpath='{.spec.selector.app}' 2>/dev/null || echo "")
+      if [ "$ACTIVE" = "frontend-green" ]; then
+        TARGET="frontend-blue"
+      else
+        TARGET="frontend-green"
+      fi
+      echo "Active slot: ${ACTIVE:-none}"
+      echo "Target slot: ${TARGET}"
+      echo "ACTIVE_SLOT=${ACTIVE}" > deploy.env
+      echo "TARGET_SLOT=${TARGET}" >> deploy.env
+  artifacts:
+    reports:
+      dotenv: deploy.env
+  only:
+    - main
+
+# ─── DEPLOY PROD INACTIVE SLOT ───────────────────────────────────────────────
+deploy-green-prod:
+  stage: deploy_green
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: functional-preprod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      # Secret recréé à chaque deploy via Deploy Token long-lived (cf. preprod).
+      PULL_USER="${REGISTRY_PULL_USER:-$CI_REGISTRY_USER}"
+      PULL_TOKEN="${REGISTRY_PULL_TOKEN:-$CI_REGISTRY_PASSWORD}"
+      kubectl -n prod create secret docker-registry gitlab-registry \
+        --docker-server="${CI_REGISTRY}" \
+        --docker-username="${PULL_USER}" \
+        --docker-password="${PULL_TOKEN}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    - |
+      cat <<EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ${TARGET_SLOT}
+        namespace: prod
+        labels:
+          app: ${TARGET_SLOT}
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: ${TARGET_SLOT}
+        template:
+          metadata:
+            labels:
+              app: ${TARGET_SLOT}
+          spec:
+            imagePullSecrets:
+              - name: gitlab-registry
+            containers:
+              - name: frontend
+                image: ${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}
+                ports:
+                  - containerPort: 4200
+                env:
+                  - name: NEXT_PUBLIC_API_URL
+                    value: "${PROD_API_URL}"
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: ${TARGET_SLOT}
+        namespace: prod
+      spec:
+        type: ClusterIP
+        selector:
+          app: ${TARGET_SLOT}
+        ports:
+          - protocol: TCP
+            port: 4200
+            targetPort: 4200
+      EOF
+    - |
+      if ! kubectl rollout status deployment/${TARGET_SLOT} -n prod --timeout=300s; then
+        echo "${TARGET_SLOT} rollout failed. Collecting diagnostics..."
+        kubectl get deployment ${TARGET_SLOT} -n prod -o wide || true
+        kubectl get rs -n prod -l app=${TARGET_SLOT} || true
+        kubectl get pods -n prod -l app=${TARGET_SLOT} -o wide || true
+        kubectl describe deployment ${TARGET_SLOT} -n prod || true
+        kubectl describe pods -n prod -l app=${TARGET_SLOT} || true
+        kubectl logs -n prod -l app=${TARGET_SLOT} --all-containers=true --tail=200 || true
+        exit 1
+      fi
+  only:
+    - main
+
+# ─── FUNCTIONAL TESTS PROD TARGET SLOT ───────────────────────────────────────
+functional-green-prod:
+  stage: validate_green
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: deploy-green-prod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - kubectl -n prod delete pod frontend-target-probe --ignore-not-found=true
+    - kubectl run frontend-target-probe -n prod --restart=Never --image=curlimages/curl:8.6.0 --attach=true --rm=true --command -- sh -ec "curl -fsS http://${TARGET_SLOT}.prod.svc.cluster.local:4200/ | grep -qi html"
+  only:
+    - main
+
+# ─── SWITCH ACTIVE -> TARGET ────────────────────────────────────────────────
+switch-traffic-prod:
+  stage: switch_traffic
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: functional-green-prod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - kubectl patch service frontend -n prod --type merge -p "{\"spec\":{\"selector\":{\"app\":\"${TARGET_SLOT}\"}}}"
+    - kubectl get endpoints frontend -n prod
+    - echo "Traffic switched - previous=${ACTIVE_SLOT:-none} new=${TARGET_SLOT}"
+  only:
+    - main
+
+# ─── ROLLBACK MANUEL ─────────────────────────────────────────────────────────
+rollback-prod:
+  stage: rollback
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      if [ -z "${ACTIVE_SLOT}" ]; then
+        echo "No previous active slot recorded; cannot rollback automatically."
+        exit 1
+      fi
+    - kubectl patch service frontend -n prod --type merge -p "{\"spec\":{\"selector\":{\"app\":\"${ACTIVE_SLOT}\"}}}"
+    - kubectl get endpoints frontend -n prod
+    - echo "Rollback executed - reverted to ${ACTIVE_SLOT}"
+  when: manual
+  allow_failure: true
+  only:
+    - main

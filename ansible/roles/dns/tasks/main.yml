@@ -1,0 +1,36 @@
+---
+- name: Installer dnsmasq et l'outil de diagnostic dig
+  ansible.builtin.apt:
+    name:
+      - dnsmasq
+      - dnsutils
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Déployer la configuration de la zone {{ quantum_domain }}
+  ansible.builtin.template:
+    src: quantum.conf.j2
+    dest: /etc/dnsmasq.d/quantum.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart dnsmasq
+
+- name: S'assurer que dnsmasq est démarré et activé au boot
+  ansible.builtin.service:
+    name: dnsmasq
+    state: started
+    enabled: true
+
+- name: Appliquer immédiatement le restart de dnsmasq si la config a changé
+  ansible.builtin.meta: flush_handlers
+
+- name: Vérifier la résolution interne front.{{ quantum_domain }}
+  ansible.builtin.command: >-
+    dig +short +time=2 +tries=1
+    @{{ dns_listen_address }}
+    front.{{ quantum_domain }}
+  register: dns_check
+  changed_when: false
+  failed_when: dns_check.stdout.strip() != quantum_ingress_ip

@@ -1,0 +1,9 @@
+---
+# Playbook GitLab CE + NFS sur VM4 (bare-metal)
+# Usage : ansible-playbook ansible/gitlab.yml --vault-password-file ~/.vault_pass
+
+- name: Déploiement de GitLab CE et du serveur NFS sur VM4
+  hosts: gitlab
+  become: true
+  roles:
+    - role: install_gitlab

@@ -1,0 +1,440 @@
+stages:
+  - test
+  - build
+  - security
+  - deploy_preprod
+  - validate_preprod
+  - detect_slot
+  - deploy_green
+  - validate_green
+  - switch_traffic
+  - rollback
+  - maintenance
+
+variables:
+  IMAGE_NAME: '$CI_REGISTRY/quantum-motors/backend'
+  PREPROD_BACKEND_URL: 'http://172.16.248.235:30002'
+  PROD_BACKEND_URL: 'http://172.16.248.235:30001'
+  TRIVY_NO_PROGRESS: 'true'
+  TRIVY_SEVERITY: 'HIGH,CRITICAL'
+  TRIVY_BLOCKING_SEVERITY: 'CRITICAL'
+
+# ─── TEST ─────────────────────────────────────────────────────────────────────
+unit-tests:
+  stage: test
+  image: node:20-alpine
+  variables:
+    PRISMA_CLI_BINARY_TARGETS: linux-musl-openssl-3.0.x
+  before_script:
+    # Le runner monte /var/run/docker.sock → les services: GitLab ne sont pas joignables
+    # via DNS (sibling containers sur bridge séparé). On démarre MariaDB manuellement
+    # avec --network container:<ID> pour partager le namespace réseau du job.
+    - apk add --no-cache netcat-openbsd openssl libc6-compat docker-cli
+    - corepack enable
+    - yarn install --immutable
+    - npx prisma generate
+    - echo "Job container hostname=$(hostname)"
+    - |
+      # Stratégie : on liste tous les conteneurs Docker, on demande à chacun son
+      # Config.Hostname et on garde celui qui matche notre $(hostname). C'est la
+      # seule méthode fiable pour retrouver notre propre ID Docker depuis un job
+      # GitLab CI où le runner monte /var/run/docker.sock.
+      HOSTNAME_VAL=$(hostname)
+      SELF_ID=""
+      for cid in $(docker ps -q 2>/dev/null); do
+        hn=$(docker inspect -f '{{.Config.Hostname}}' "$cid" 2>/dev/null || true)
+        if [ "$hn" = "$HOSTNAME_VAL" ]; then
+          SELF_ID="$cid"
+          break
+        fi
+      done
+      if [ -z "$SELF_ID" ]; then
+        echo "ERROR: cannot find own container by hostname match"
+        echo "--- docker ps ---"
+        docker ps
+        echo "--- /proc/self/cgroup ---"
+        cat /proc/self/cgroup || true
+        exit 1
+      fi
+      echo "SELF_ID=$SELF_ID"
+    - |
+      # Réseau dédié pour ce job, connecté au conteneur du job + à MariaDB.
+      # DNS Docker fonctionne sur les user-defined networks → on adresse MariaDB
+      # par son nom de conteneur.
+      NET_NAME="qm-test-${CI_JOB_ID}"
+      docker network create "$NET_NAME"
+      docker network connect "$NET_NAME" "$SELF_ID"
+      docker run -d --name "mariadb-ci-${CI_JOB_ID}" \
+        --network "$NET_NAME" \
+        -e MYSQL_DATABASE=quantum-motors-test \
+        -e MYSQL_USER=quantum \
+        -e MYSQL_PASSWORD=quantum \
+        -e MYSQL_ROOT_PASSWORD=root \
+        mariadb:11
+    - |
+      TRIES=0
+      until nc -z "mariadb-ci-${CI_JOB_ID}" 3306; do
+        TRIES=$((TRIES + 1))
+        if [ $TRIES -ge 90 ]; then
+          echo "ERROR: MariaDB did not become ready after 3 minutes"
+          docker logs "mariadb-ci-${CI_JOB_ID}" || true
+          exit 1
+        fi
+        echo "Waiting for MariaDB... (${TRIES}/90)"
+        sleep 2
+      done
+    - |
+      cat > .env.test <<EOF
+      DATABASE_URL=mysql://quantum:quantum@mariadb-ci-${CI_JOB_ID}:3306/quantum-motors-test
+      ADMIN_PASSWORD=test
+      EOF
+  after_script:
+    - docker rm -f "mariadb-ci-${CI_JOB_ID}" 2>/dev/null || true
+    - docker network rm "qm-test-${CI_JOB_ID}" 2>/dev/null || true
+  script:
+    - yarn test
+
+lint:
+  stage: test
+  image: node:20-alpine
+  before_script:
+    - corepack enable
+    - yarn install --immutable
+  script:
+    - yarn lint
+
+# ─── BUILD ────────────────────────────────────────────────────────────────────
+build:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: ['']
+  script:
+    - |
+      mkdir -p /kaniko/.docker
+      cat > /kaniko/.docker/config.json <<EOF
+      {
+        "auths": {
+          "${CI_REGISTRY}": {
+            "username": "${CI_REGISTRY_USER}",
+            "password": "${CI_REGISTRY_PASSWORD}"
+          }
+        }
+      }
+      EOF
+      /kaniko/executor \
+        --context "${CI_PROJECT_DIR}" \
+        --dockerfile "${CI_PROJECT_DIR}/Dockerfile" \
+        --destination "${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}" \
+        --destination "${IMAGE_NAME}:latest" \
+        --insecure \
+        --skip-tls-verify \
+        --insecure-registry "${CI_REGISTRY}" \
+        --single-snapshot \
+        --snapshot-mode=redo \
+        --compressed-caching=false \
+        --use-new-run \
+        --cleanup
+
+# ─── SECURITY ────────────────────────────────────────────────────────────────
+scan-source:
+  stage: security
+  image:
+    name: aquasec/trivy:0.53.0
+    entrypoint: ['']
+  script:
+    - echo "Non-blocking source scan on ${CI_COMMIT_BRANCH}; vulnerabilities are reported for remediation."
+    - trivy fs --exit-code 0 --severity "${TRIVY_SEVERITY}" --scanners vuln,secret,misconfig --no-progress .
+
+scan-image:
+  stage: security
+  image:
+    name: aquasec/trivy:0.53.0
+    entrypoint: ['']
+  needs:
+    - job: build
+      optional: false
+  script:
+    - echo "Non-blocking image scan on ${CI_COMMIT_BRANCH}; vulnerabilities are reported for remediation."
+    - trivy image --insecure --username "$CI_REGISTRY_USER" --password "$CI_REGISTRY_PASSWORD" --scanners vuln --exit-code 0 --severity "${TRIVY_SEVERITY}" --no-progress "${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"
+
+# ─── DEPLOY PREPROD ───────────────────────────────────────────────────────────
+deploy-preprod:
+  stage: deploy_preprod
+  image: alpine/k8s:1.28.3
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      # Secret recréé à chaque deploy via kubectl apply (idempotent).
+      # Credentials = Deploy Token long-lived (Settings > Repository > Deploy
+      # tokens, scope read_registry) exposé via REGISTRY_PULL_USER/_TOKEN.
+      # Fallback sur CI_REGISTRY_USER/_PASSWORD si les variables ne sont pas
+      # définies (premier setup).
+      PULL_USER="${REGISTRY_PULL_USER:-$CI_REGISTRY_USER}"
+      PULL_TOKEN="${REGISTRY_PULL_TOKEN:-$CI_REGISTRY_PASSWORD}"
+      kubectl -n preprod create secret docker-registry gitlab-registry \
+        --docker-server="${CI_REGISTRY}" \
+        --docker-username="${PULL_USER}" \
+        --docker-password="${PULL_TOKEN}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    - |
+      # Si le rollout précédent a expiré (ProgressDeadlineExceeded), la condition
+      # reste collée sur le Deployment. kubectl rollout status renvoie alors
+      # immédiatement l'erreur sans déclencher de nouveau rollout. On force un
+      # restart pour repartir d'un état propre.
+      REASON=$(kubectl get deployment backend -n preprod -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}' 2>/dev/null || echo "")
+      if [ "$REASON" = "ProgressDeadlineExceeded" ]; then
+        echo "Previous rollout failed (ProgressDeadlineExceeded), forcing restart"
+        kubectl rollout restart deployment/backend -n preprod
+      fi
+    - kubectl set image deployment/backend backend="${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}" -n preprod
+    - |
+      if ! kubectl rollout status deployment/backend -n preprod --timeout=900s; then
+        echo "=== backend preprod rollout failed — diagnostics ==="
+        kubectl get deployment backend -n preprod -o wide || true
+        kubectl get pods -n preprod -l app=backend -o wide || true
+        kubectl describe deployment backend -n preprod || true
+        kubectl describe pods -n preprod -l app=backend || true
+        kubectl logs -n preprod -l app=backend --all-containers=true --tail=100 || true
+        exit 1
+      fi
+  only:
+    - main
+    - preprod
+
+# ─── FUNCTIONAL TESTS PREPROD ────────────────────────────────────────────────
+functional-preprod:
+  stage: validate_preprod
+  image: curlimages/curl:8.6.0
+  script:
+    # /health vérifie à la fois que le serveur HTTP répond et que la connexion
+    # Prisma → MariaDB est OK (cf. ServiceRouter.ts → prisma.$connect()).
+    - curl -fsS "${PREPROD_BACKEND_URL}/health" | grep -q "OK"
+  only:
+    - main
+    - preprod
+
+# ─── DETECT ACTIVE SLOT (alternating blue/green) ─────────────────────────────
+detect-slot:
+  stage: detect_slot
+  image: alpine/k8s:1.28.3
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      ACTIVE=$(kubectl -n prod get svc backend -o jsonpath='{.spec.selector.app}' 2>/dev/null || echo "")
+      if [ "$ACTIVE" = "backend-green" ]; then
+        TARGET="backend-blue"
+      else
+        TARGET="backend-green"
+      fi
+      echo "Active slot: ${ACTIVE:-none}"
+      echo "Target slot: ${TARGET}"
+      echo "ACTIVE_SLOT=${ACTIVE}" > deploy.env
+      echo "TARGET_SLOT=${TARGET}" >> deploy.env
+  artifacts:
+    reports:
+      dotenv: deploy.env
+  only:
+    - main
+
+# ─── DEPLOY PROD INACTIVE SLOT ───────────────────────────────────────────────
+deploy-green-prod:
+  stage: deploy_green
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: functional-preprod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      # Secret recréé à chaque deploy via Deploy Token long-lived (cf. preprod).
+      PULL_USER="${REGISTRY_PULL_USER:-$CI_REGISTRY_USER}"
+      PULL_TOKEN="${REGISTRY_PULL_TOKEN:-$CI_REGISTRY_PASSWORD}"
+      kubectl -n prod create secret docker-registry gitlab-registry \
+        --docker-server="${CI_REGISTRY}" \
+        --docker-username="${PULL_USER}" \
+        --docker-password="${PULL_TOKEN}" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    - |
+      cat <<EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ${TARGET_SLOT}
+        namespace: prod
+        labels:
+          app: ${TARGET_SLOT}
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: ${TARGET_SLOT}
+        template:
+          metadata:
+            labels:
+              app: ${TARGET_SLOT}
+          spec:
+            imagePullSecrets:
+              - name: gitlab-registry
+            initContainers:
+              - name: prisma-migrate
+                image: ${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    set -e
+                    set -o pipefail
+                    echo "[init] running prisma migrate deploy"
+                    if ! npx prisma migrate deploy 2>&1 | tee /tmp/migrate.log; then
+                      if grep -q "P3005" /tmp/migrate.log; then
+                        echo "[init] P3005 detected, baselining existing migrations"
+                        for m in prisma/migrations/*/; do
+                          name=\$(basename "\$m")
+                          [ "\$name" = "*" ] && continue
+                          echo "[init]   marking \$name as applied"
+                          npx prisma migrate resolve --applied "\$name" || true
+                        done
+                        echo "[init] retrying prisma migrate deploy after baseline"
+                        npx prisma migrate deploy
+                      else
+                        echo "[init] migrate failed without P3005"
+                        cat /tmp/migrate.log
+                        exit 1
+                      fi
+                    fi
+                envFrom:
+                  - configMapRef:
+                      name: backend-config
+                  - secretRef:
+                      name: backend-secret
+            containers:
+              - name: backend
+                image: ${IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}
+                ports:
+                  - containerPort: 3000
+                envFrom:
+                  - configMapRef:
+                      name: backend-config
+                  - secretRef:
+                      name: backend-secret
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: ${TARGET_SLOT}
+        namespace: prod
+      spec:
+        type: ClusterIP
+        selector:
+          app: ${TARGET_SLOT}
+        ports:
+          - protocol: TCP
+            port: 3000
+            targetPort: 3000
+      EOF
+    - |
+      if ! kubectl rollout status deployment/${TARGET_SLOT} -n prod --timeout=300s; then
+        echo "${TARGET_SLOT} rollout failed. Collecting diagnostics..."
+        kubectl get deployment ${TARGET_SLOT} -n prod -o wide || true
+        kubectl get rs -n prod -l app=${TARGET_SLOT} || true
+        kubectl get pods -n prod -l app=${TARGET_SLOT} -o wide || true
+        kubectl describe deployment ${TARGET_SLOT} -n prod || true
+        kubectl describe pods -n prod -l app=${TARGET_SLOT} || true
+        kubectl logs -n prod -l app=${TARGET_SLOT} --all-containers=true --tail=200 || true
+        exit 1
+      fi
+  only:
+    - main
+
+# ─── FUNCTIONAL TESTS PROD TARGET SLOT ───────────────────────────────────────
+functional-green-prod:
+  stage: validate_green
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: deploy-green-prod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - kubectl -n prod delete pod backend-target-probe --ignore-not-found=true
+    - kubectl run backend-target-probe -n prod --restart=Never --image=curlimages/curl:8.6.0 --attach=true --rm=true --command -- sh -ec "curl -fsS http://${TARGET_SLOT}.prod.svc.cluster.local:3000/health | grep -q OK"
+  only:
+    - main
+
+# ─── SWITCH ACTIVE -> TARGET ────────────────────────────────────────────────
+switch-traffic-prod:
+  stage: switch_traffic
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+    - job: functional-green-prod
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - kubectl patch service backend -n prod --type merge -p "{\"spec\":{\"selector\":{\"app\":\"${TARGET_SLOT}\"}}}"
+    - kubectl get endpoints backend -n prod
+    - echo "Traffic switched - previous=${ACTIVE_SLOT:-none} new=${TARGET_SLOT}"
+  only:
+    - main
+
+# ─── ROLLBACK MANUEL ─────────────────────────────────────────────────────────
+rollback-prod:
+  stage: rollback
+  image: alpine/k8s:1.28.3
+  needs:
+    - job: detect-slot
+      artifacts: true
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      if [ -z "${ACTIVE_SLOT}" ]; then
+        echo "No previous active slot recorded; cannot rollback automatically."
+        exit 1
+      fi
+    - kubectl patch service backend -n prod --type merge -p "{\"spec\":{\"selector\":{\"app\":\"${ACTIVE_SLOT}\"}}}"
+    - kubectl get endpoints backend -n prod
+    - echo "Rollback executed - reverted to ${ACTIVE_SLOT}"
+  when: manual
+  allow_failure: true
+  only:
+    - main
+
+# ─── MANUAL MAINTENANCE ─────────────────────────────────────────────────────
+reseed-prod-manual:
+  stage: maintenance
+  image: alpine/k8s:1.28.3
+  before_script:
+    - mkdir -p ~/.kube
+    - cp /root/.kube/config ~/.kube/config 2>/dev/null || true
+  script:
+    - |
+      ACTIVE_APP="$(kubectl -n prod get service backend -o jsonpath='{.spec.selector.app}')"
+      if [ -z "${ACTIVE_APP}" ]; then
+        echo "Unable to resolve active backend deployment from service selector"
+        exit 1
+      fi
+      echo "Active backend deployment: ${ACTIVE_APP}"
+    - kubectl -n prod set env deployment/${ACTIVE_APP} FORCE_CATALOG_RESEED=true
+    - kubectl -n prod rollout status deployment/${ACTIVE_APP} --timeout=300s
+    - kubectl -n prod set env deployment/${ACTIVE_APP} FORCE_CATALOG_RESEED-
+    - kubectl -n prod rollout status deployment/${ACTIVE_APP} --timeout=300s
+    - kubectl -n prod delete pod backend-reseed-probe --ignore-not-found=true
+    - kubectl run backend-reseed-probe -n prod --restart=Never --image=curlimages/curl:8.6.0 --attach=true --rm=true --command -- sh -ec "curl -fsS http://backend.prod.svc.cluster.local:3000/health | grep -q OK"
+    - kubectl -n prod get endpoints backend
+  when: manual
+  allow_failure: true
+  only:
+    - main

@@ -1,0 +1,10 @@
+node_modules
+build
+.git
+.gitignore
+*.log
+.env*
+.env.dev
+.env.test
+README.md
+*.postman_collection.json

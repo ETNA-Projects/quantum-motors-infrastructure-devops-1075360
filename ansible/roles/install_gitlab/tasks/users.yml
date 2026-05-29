@@ -1,0 +1,45 @@
+---
+- name: Déposer le script de création des comptes professeurs
+  ansible.builtin.template:
+    src: create_professors.rb.j2
+    dest: /tmp/create_professors.rb
+    owner: git
+    group: git
+    mode: '0600'
+  no_log: true
+
+- name: Attendre que PostgreSQL soit prêt
+  ansible.builtin.command: >-
+    gitlab-psql -d gitlabhq_production
+    -c "SELECT 1;"
+  register: gitlab_db_health
+  retries: 30
+  delay: 10
+  until: gitlab_db_health.rc == 0
+  changed_when: false
+
+- name: Désactiver le statement_timeout PostgreSQL pour l'utilisateur gitlab
+  ansible.builtin.command: >-
+    gitlab-psql -d gitlabhq_production
+    -c "ALTER ROLE gitlab SET statement_timeout = '0';"
+  changed_when: false
+
+- name: Désactiver le lock_timeout PostgreSQL pour l'utilisateur gitlab
+  ansible.builtin.command: >-
+    gitlab-psql -d gitlabhq_production
+    -c "ALTER ROLE gitlab SET lock_timeout = '0';"
+  changed_when: false
+
+- name: Créer les comptes professeurs via gitlab-rails runner
+  ansible.builtin.command: gitlab-rails runner /tmp/create_professors.rb
+  register: rails_output
+  retries: 5
+  delay: 20
+  until: rails_output.rc == 0
+  changed_when: "'Created user' in rails_output.stdout"
+  no_log: true
+
+- name: Supprimer le script temporaire
+  ansible.builtin.file:
+    path: /tmp/create_professors.rb
+    state: absent

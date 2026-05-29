@@ -1,0 +1,91 @@
+---
+- name: Attendre la libération du verrou dpkg
+  ansible.builtin.shell: |
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done
+  changed_when: false
+  timeout: 120
+
+- name: Installer Docker Engine
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+    state: present
+    update_cache: false
+
+- name: Activer et démarrer Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Créer le répertoire de configuration du runner
+  ansible.builtin.file:
+    path: '{{ gitlab_runner_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Créer les répertoires de configuration des runners
+  ansible.builtin.file:
+    path: '{{ gitlab_runner_config_dir }}/{{ item.container_name }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: '{{ gitlab_runners }}'
+
+- name: Arrêter et supprimer les containers runner existants
+  ansible.builtin.command: 'docker rm -f {{ item.container_name }}'
+  ignore_errors: true
+  changed_when: false
+  loop: '{{ gitlab_runners }}'
+
+- name: Nettoyer le container runner historique (migration)
+  ansible.builtin.command: docker rm -f gitlab-runner
+  ignore_errors: true
+  changed_when: false
+
+- name: Démarrer les containers GitLab Runner
+  ansible.builtin.command: >
+    docker run -d
+    --name {{ item.container_name }}
+    --restart always
+    -v {{ gitlab_runner_config_dir }}/{{ item.container_name }}:/etc/gitlab-runner
+    -v /var/run/docker.sock:/var/run/docker.sock
+    -v {{ kubeconfig_path }}:/root/.kube/config:ro
+    {{ gitlab_runner_image }}
+  register: runners_start
+  changed_when: runners_start.rc == 0
+  loop: '{{ gitlab_runners }}'
+
+- name: Vérifier si les runners sont déjà enregistrés
+  ansible.builtin.command: >
+    docker exec {{ item.container_name }}
+    test -s /etc/gitlab-runner/config.toml
+  register: runner_registration_state
+  changed_when: false
+  failed_when: false
+  loop: '{{ gitlab_runners }}'
+
+- name: Enregistrer les runners auprès de GitLab
+  ansible.builtin.command: >
+    docker exec {{ item.container_name }} gitlab-runner register
+    --non-interactive
+    --url "{{ gitlab_url }}"
+    --token "{{ item.registration_token | default(vault_gitlab_runner_token) }}"
+    --name "{{ item.runner_name }}"
+    --executor docker
+    --docker-image "docker:latest"
+    --docker-privileged
+    --docker-volumes "/var/run/docker.sock:/var/run/docker.sock"
+    --docker-volumes "{{ kubeconfig_path }}:/root/.kube/config:ro"
+    --docker-volumes "/certs/client:/certs/client"
+    --docker-volumes "/cache"
+  register: runner_registration
+  changed_when: runner_registration.rc == 0
+  when: runner_registration_state.results[runner_idx].rc != 0
+  loop: '{{ gitlab_runners }}'
+  loop_control:
+    index_var: runner_idx

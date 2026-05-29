@@ -1,0 +1,42 @@
+# --- OS / Editeurs ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# --- Python (callback plugins Ansible) ---
+__pycache__/
+*.py[cod]
+*.pyc
+
+# --- Ansible ---
+*.retry
+.ansible/
+ansible/.ansible/
+
+# --- Secrets locaux (NE PAS confondre avec le vrai vault Ansible deja chiffre) ---
+# Le vrai vault est : ansible/inventory/group_vars/all/vault.yml (chiffre, OK pour git)
+# Ces patterns interdisent les vault.yml DUPLIQUES en racine ou ailleurs.
+/vault.yml
+/.vault-pass
+*.vault-pass
+.vault_pass*
+
+# --- Kubeconfig / kubectl ---
+kubeconfig*
+*.kubeconfig
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Builds / temp ---
+node_modules/
+dist/
+build/
+tmp/
+.tmp/
+
+.claude/

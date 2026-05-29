@@ -1,0 +1,82 @@
+---
+- name: Configurer le swap pour les environnements contraints
+  when: gitlab_swap_enabled
+  block:
+    - name: Vérifier les swaps actifs
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: active_swaps
+      changed_when: false
+
+    - name: Vérifier si le fichier de swap existe déjà
+      ansible.builtin.stat:
+        path: '{{ gitlab_swap_file_path }}'
+      register: swapfile_stat
+
+    - name: Lire la taille actuelle du fichier de swap
+      ansible.builtin.command: stat -c %s {{ gitlab_swap_file_path }}
+      register: swapfile_size
+      changed_when: false
+      when: swapfile_stat.stat.exists
+
+    - name: Calculer la nécessité de redimensionnement du swap
+      ansible.builtin.set_fact:
+        swapfile_target_size_bytes: '{{ (gitlab_swap_size_mb | int) * 1024 * 1024 }}'
+        swapfile_current_size_bytes: "{{ (swapfile_size.stdout | default('0')) | int }}"
+        swapfile_resize_needed: "{{ swapfile_stat.stat.exists and ((swapfile_size.stdout | default('0')) | int != ((gitlab_swap_size_mb | int) * 1024 * 1024)) }}"
+
+    - name: Désactiver le swap avant redimensionnement
+      ansible.builtin.command: swapoff {{ gitlab_swap_file_path }}
+      when:
+        - swapfile_resize_needed | bool
+        - gitlab_swap_file_path in active_swaps.stdout_lines
+
+    - name: Créer le fichier de swap
+      ansible.builtin.shell: >-
+        fallocate -l {{ gitlab_swap_size_mb }}M {{ gitlab_swap_file_path }}
+        || dd if=/dev/zero of={{ gitlab_swap_file_path }} bs=1M count={{ gitlab_swap_size_mb }}
+      when: not swapfile_stat.stat.exists
+
+    - name: Recréer le fichier de swap avec la nouvelle taille
+      ansible.builtin.shell: >-
+        rm -f {{ gitlab_swap_file_path }}
+        && (fallocate -l {{ gitlab_swap_size_mb }}M {{ gitlab_swap_file_path }}
+        || dd if=/dev/zero of={{ gitlab_swap_file_path }} bs=1M count={{ gitlab_swap_size_mb }})
+      when: swapfile_resize_needed | bool
+
+    - name: Appliquer les permissions du fichier de swap
+      ansible.builtin.file:
+        path: '{{ gitlab_swap_file_path }}'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Initialiser le fichier de swap
+      ansible.builtin.command: mkswap {{ gitlab_swap_file_path }}
+      when: (not swapfile_stat.stat.exists) or (swapfile_resize_needed | bool)
+
+    - name: Recharger les swaps actifs
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: active_swaps_after
+      changed_when: false
+
+    - name: Activer le swap
+      ansible.builtin.command: swapon {{ gitlab_swap_file_path }}
+      when: gitlab_swap_file_path not in active_swaps_after.stdout_lines
+
+    - name: Rendre le swap persistant dans fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^{{ gitlab_swap_file_path | regex_escape }}\s'
+        line: '{{ gitlab_swap_file_path }} none swap sw 0 0'
+        state: present
+
+    - name: Configurer vm.swappiness dans sysctl.conf
+      ansible.builtin.lineinfile:
+        path: /etc/sysctl.conf
+        regexp: '^vm\.swappiness='
+        line: 'vm.swappiness={{ gitlab_swap_swappiness }}'
+        state: present
+
+    - name: Appliquer vm.swappiness immédiatement
+      ansible.builtin.command: sysctl -w vm.swappiness={{ gitlab_swap_swappiness }}
+      changed_when: false

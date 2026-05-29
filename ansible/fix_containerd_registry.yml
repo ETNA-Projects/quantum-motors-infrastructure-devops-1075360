@@ -1,0 +1,14 @@
+---
+- name: Fix containerd registry access for Kubernetes nodes
+  hosts: k8s_cluster
+  become: true
+  tasks:
+    - name: Apply containerd configuration tasks
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: containerd
+
+    - name: Restart kubelet to clear image pull backoff state
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted

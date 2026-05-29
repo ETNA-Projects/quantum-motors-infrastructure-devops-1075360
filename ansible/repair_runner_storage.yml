@@ -1,0 +1,118 @@
+---
+# Recovery playbook for GitLab runner storage corruption on VM1.
+# Use it with:
+#   ansible-playbook -i inventory/hosts.ini repair_runner_storage.yml \
+#     --vault-password-file ~/.vault_pass
+
+- name: Recover Docker and containerd storage for GitLab runners
+  hosts: vm1
+  become: true
+  gather_facts: false
+
+  vars:
+    helper_image: registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper
+    runner_containers:
+      - gitlab-runner-1
+      - gitlab-runner-2
+    snapshot_candidates:
+      - 2366
+      - 2367
+
+  tasks:
+    - name: Capture disk usage before recovery
+      ansible.builtin.command: df -h /
+      register: df_before
+      changed_when: false
+
+    - name: Show disk usage before recovery
+      ansible.builtin.debug:
+        var: df_before.stdout_lines
+
+    - name: Stop runner containers before cleanup
+      ansible.builtin.command: docker stop {{ item }}
+      loop: '{{ runner_containers }}'
+      register: stop_runners
+      failed_when: false
+      changed_when: stop_runners.rc == 0
+
+    - name: Remove helper image tags from Docker
+      ansible.builtin.shell: |
+        docker images --format '{{ "{{" }}.Repository{{ "}}" }}:{{ "{{" }}.Tag{{ "}}" }}' \
+          | grep -E '^{{ helper_image }}:' \
+          | xargs -r docker rmi -f
+      register: docker_tag_cleanup
+      changed_when: docker_tag_cleanup.rc == 0 and docker_tag_cleanup.stdout | length > 0
+      failed_when: false
+
+    - name: Remove helper image digests from Docker
+      ansible.builtin.shell: |
+        docker images --format '{{ "{{" }}.Repository{{ "}}" }}@{{ "{{" }}.Digest{{ "}}" }}' \
+          | grep -E '^{{ helper_image }}@' \
+          | xargs -r docker rmi -f
+      register: docker_digest_cleanup
+      changed_when: docker_digest_cleanup.rc == 0 and docker_digest_cleanup.stdout | length > 0
+      failed_when: false
+
+    - name: Remove helper image from containerd namespaces
+      ansible.builtin.shell: |
+        ctr -n moby images list -q 2>/dev/null \
+          | grep -E '^{{ helper_image }}' \
+          | xargs -r -I{} ctr -n moby images rm {} 2>/dev/null
+        ctr -n k8s.io images list -q 2>/dev/null \
+          | grep -E '^{{ helper_image }}' \
+          | xargs -r -I{} ctr -n k8s.io images rm {} 2>/dev/null
+      register: ctr_cleanup
+      changed_when: ctr_cleanup.rc == 0 and ctr_cleanup.stdout | length > 0
+      failed_when: false
+
+    - name: Remove orphaned overlay snapshots if present
+      ansible.builtin.command: ctr -n moby snapshots rm {{ item }}
+      loop: '{{ snapshot_candidates }}'
+      register: snapshot_cleanup
+      failed_when: false
+      changed_when: snapshot_cleanup.rc == 0
+
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+
+    - name: Restart Docker
+      ansible.builtin.systemd:
+        name: docker
+        state: restarted
+
+    - name: Wait for Docker socket to come back
+      ansible.builtin.wait_for:
+        path: /var/run/docker.sock
+        state: present
+        timeout: 30
+
+    - name: Give the daemon a few seconds to settle
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Start runner containers again
+      ansible.builtin.command: docker start {{ item }}
+      loop: '{{ runner_containers }}'
+      register: start_runners
+      failed_when: false
+      changed_when: start_runners.rc == 0
+
+    - name: Check runner containers status
+      ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Status{{ "}}" }}'
+      register: ps_final
+      changed_when: false
+
+    - name: Show runner container status
+      ansible.builtin.debug:
+        var: ps_final.stdout_lines
+
+    - name: Capture disk usage after recovery
+      ansible.builtin.command: df -h /
+      register: df_after
+      changed_when: false
+
+    - name: Show disk usage after recovery
+      ansible.builtin.debug:
+        var: df_after.stdout_lines

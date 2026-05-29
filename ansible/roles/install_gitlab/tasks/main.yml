@@ -1,0 +1,15 @@
+---
+- name: Préparation mémoire de la VM GitLab
+  ansible.builtin.import_tasks: memory_tuning.yml
+
+- name: Installation de GitLab CE
+  ansible.builtin.import_tasks: install.yml
+
+- name: Configuration de GitLab
+  ansible.builtin.import_tasks: configure.yml
+
+- name: Création des comptes professeurs
+  ansible.builtin.import_tasks: users.yml
+
+- name: Configuration du serveur NFS
+  ansible.builtin.import_tasks: nfs.yml

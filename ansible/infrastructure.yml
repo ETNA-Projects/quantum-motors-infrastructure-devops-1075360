@@ -1,0 +1,92 @@
+---
+# Playbook principal : cluster Kubernetes + SonarQube + Stack monitoring
+# Usage : ansible-playbook ansible/infrastructure.yml --vault-password-file ~/.vault_pass
+
+- name: Phase 1a — Prérequis communs Kubernetes
+  hosts: k8s_cluster
+  become: true
+  tasks:
+    - name: Prérequis système (swap, sysctl, modules noyau)
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: prerequisites
+
+    - name: Installation et configuration de containerd
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: containerd
+
+    - name: Installation de kubeadm, kubelet et kubectl
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: kubeadm
+
+- name: Phase 1b — Initialisation du nœud master
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Initialisation du cluster et génération du token de join
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: master
+
+- name: Phase 1c — Intégration des nœuds workers
+  hosts: k8s_workers
+  become: true
+  tasks:
+    - name: Rejoindre le cluster
+      ansible.builtin.import_role:
+        name: kubernetes
+        tasks_from: worker
+
+- name: Phase 2 — Déploiement de SonarQube via Helm
+  hosts: k8s_master
+  become: true
+  roles:
+    - role: sonarqube
+
+- name: Phase 3 — Déploiement de Traefik et des Ingress applicatifs
+  hosts: k8s_master
+  become: true
+  tasks:
+    - name: Copier le manifeste Traefik sur le master
+      ansible.builtin.copy:
+        src: ../k8s/traefik/traefik.yml
+        dest: /tmp/traefik.yml
+        mode: '0644'
+
+    - name: Copier le manifeste Ingress prod sur le master
+      ansible.builtin.copy:
+        src: ../k8s/prod/ingress.yml
+        dest: /tmp/prod-ingress.yml
+        mode: '0644'
+
+    - name: Copier le manifeste Ingress preprod sur le master
+      ansible.builtin.copy:
+        src: ../k8s/preprod/ingress.yml
+        dest: /tmp/preprod-ingress.yml
+        mode: '0644'
+
+    - name: Appliquer Traefik
+      ansible.builtin.command: kubectl apply -f /tmp/traefik.yml
+      environment:
+        KUBECONFIG: '/home/{{ ansible_user }}/.kube/config'
+      changed_when: false
+
+    - name: Appliquer les Ingress prod
+      ansible.builtin.command: kubectl apply -f /tmp/prod-ingress.yml
+      environment:
+        KUBECONFIG: '/home/{{ ansible_user }}/.kube/config'
+      changed_when: false
+
+    - name: Appliquer les Ingress preprod
+      ansible.builtin.command: kubectl apply -f /tmp/preprod-ingress.yml
+      environment:
+        KUBECONFIG: '/home/{{ ansible_user }}/.kube/config'
+      changed_when: false
+
+- name: Phase 4 — Stack de monitoring (Prometheus + Grafana + Uptime Kuma + Loki + ELK)
+  hosts: k8s_master
+  become: true
+  roles:
+    - role: monitoring

@@ -1,0 +1,29 @@
+---
+- name: Installer nfs-kernel-server
+  ansible.builtin.apt:
+    name: nfs-kernel-server
+    state: present
+
+- name: Créer les répertoires d'export NFS
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: nobody
+    group: nogroup
+    mode: "0755"
+  loop: "{{ nfs_exports }}"
+
+- name: Configurer /etc/exports
+  ansible.builtin.template:
+    src: exports.j2
+    dest: /etc/exports
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Recharger les exports NFS
+
+- name: Activer et démarrer nfs-kernel-server
+  ansible.builtin.systemd:
+    name: nfs-kernel-server
+    enabled: true
+    state: started

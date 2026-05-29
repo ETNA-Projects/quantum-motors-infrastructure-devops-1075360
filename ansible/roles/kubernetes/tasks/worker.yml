@@ -1,0 +1,16 @@
+---
+- name: Vérifier si le nœud a déjà rejoint le cluster
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: node_joined
+
+- name: Récupérer la commande de join depuis le master
+  ansible.builtin.slurp:
+    src: "{{ k8s_join_command_path }}"
+  register: join_command_b64
+  delegate_to: "{{ groups['k8s_master'][0] }}"
+  when: not node_joined.stat.exists
+
+- name: Rejoindre le cluster
+  ansible.builtin.command: "{{ join_command_b64.content | b64decode | trim }}"
+  when: not node_joined.stat.exists
